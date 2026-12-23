@@ -794,7 +794,8 @@ function sanitizeBrandingMeshes(root) {
     /fosSign/i,
     /foeSign/i,
   ];
-  const texPatterns = [/otuoke/i, /federal/i, /fu[-_ ]?o/i];
+  const texPatterns = [/otuoke/i, /federal/i, /fu[-_ ]?o/i, /old[-_ ]?logo/i];
+  const toRemove = [];
   root.traverse((obj) => {
     const n = (obj.name || "").trim();
     let hide = !!n && namePatterns.some((re) => re.test(n));
@@ -807,15 +808,29 @@ function sanitizeBrandingMeshes(root) {
         if (!tex) return false;
         const texName = (tex.name || "").toLowerCase();
         const imgSrc = ((tex.image && (tex.image.src || tex.image.currentSrc)) || "").toLowerCase();
-        return texPatterns.some((re) => re.test(texName) || re.test(imgSrc));
+        const imgName = imgSrc.split("/").pop().split("?")[0];
+        return texPatterns.some((re) => re.test(texName) || re.test(imgSrc) || re.test(imgName));
       });
     }
 
     if (hide) {
       obj.visible = false;
-      // Also prevent raycast/click interactions on hidden branded nodes.
       obj.raycast = () => {};
+      // Mark for removal to fully eliminate baked-in branding graphics.
+      if (obj !== root) toRemove.push(obj);
     }
+  });
+
+  // Remove after traverse to avoid mutation during traversal.
+  toRemove.forEach((obj) => {
+    if (obj.parent) obj.parent.remove(obj);
+    if (obj.geometry) obj.geometry.dispose?.();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((m) => {
+      if (!m) return;
+      if (m.map) m.map.dispose?.();
+      m.dispose?.();
+    });
   });
 }
 
