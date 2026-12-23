@@ -676,10 +676,99 @@ function addLogoBillboard(pos, width = 10, height = 10) {
   scene.add(mesh);
   return mesh;
 }
+
+function addUniversityNameSign(pos, width = 18, height = 5.5, yRotation = null) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 320;
+  const ctx = canvas.getContext("2d");
+
+  const draw = (logoImg) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // background
+    const grad = ctx.createLinearGradient(0, 0, 1024, 0);
+    grad.addColorStop(0, "#0a2f24");
+    grad.addColorStop(1, "#124a38");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1024, 320);
+    // border
+    ctx.strokeStyle = "#7df2b2";
+    ctx.lineWidth = 10;
+    ctx.strokeRect(10, 10, 1004, 300);
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(24, 24, 976, 272);
+    // logo plate
+    ctx.fillStyle = "#ffffff";
+    roundRect(ctx, 42, 62, 190, 196, 14, true, false);
+    if (logoImg) {
+      ctx.drawImage(logoImg, 52, 72, 170, 176);
+    } else {
+      ctx.fillStyle = "#0a2f24";
+      ctx.font = "bold 44px Arial";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("NUTECH", 137, 160);
+    }
+    // text
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 58px Arial";
+    ctx.fillText("NATIONAL UNIVERSITY OF", 260, 105);
+    ctx.fillText("TECHNOLOGY", 260, 175);
+    ctx.fillStyle = "#9fe3bf";
+    ctx.font = "bold 34px Arial";
+    ctx.fillText("NUTECH  |  I-12, Islamabad", 260, 248);
+    tex.needsUpdate = true;
+  };
+
+  function roundRect(ctx2, x, y, w, h, r, fill, stroke) {
+    ctx2.beginPath();
+    ctx2.moveTo(x + r, y);
+    ctx2.arcTo(x + w, y, x + w, y + h, r);
+    ctx2.arcTo(x + w, y + h, x, y + h, r);
+    ctx2.arcTo(x, y + h, x, y, r);
+    ctx2.arcTo(x, y, x + w, y, r);
+    ctx2.closePath();
+    if (fill) ctx2.fill();
+    if (stroke) ctx2.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  draw(null);
+
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: false, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), mat);
+  mesh.position.set(pos.x, pos.y, pos.z);
+  if (yRotation !== null) mesh.rotation.y = yRotation;
+  mesh.userData.isLogoBillboard = yRotation === null; // face camera when no fixed rotation
+  mesh.userData.isUniversitySign = true;
+  scene.add(mesh);
+
+  const img = new Image();
+  img.onload = () => draw(img);
+  img.src = "/Logo-nutech.png";
+  return mesh;
+}
+
 const logoBillboards = [
   addLogoBillboard({ x: 115, y: 10, z: 195 }, 12, 12),   // Main Entrance
   addLogoBillboard({ x: -82, y: 12, z: -95 }, 12, 12),   // Dept. of CS & Cybersecurity (build15)
   addLogoBillboard({ x: -47, y: 14, z: -64 }, 12, 12),   // Faculty Building 1 (build3)
+];
+
+// Prominent 3D name signs (logo + full university name) for in-game visibility
+// Placed at gate + every mission stage so old baked-in model names are overridden by NUTECH branding.
+const universityNameSigns = [
+  addUniversityNameSign({ x: 118, y: 9.5, z: 205 }, 24, 7.2, null),   // Main Gate / University entrance (most visible)
+  addUniversityNameSign({ x: -13, y: 9.0, z: 62 }, 18, 5.5, null),    // Stage 1 - Fountain Block (build1)
+  addUniversityNameSign({ x: 52, y: 9.0, z: 58 }, 16, 5.0, null),     // Stage 2 - General Library (build2)
+  addUniversityNameSign({ x: -70, y: 9.0, z: 10 }, 16, 5.0, null),    // Stage 3 - E-Library (build9)
+  addUniversityNameSign({ x: 2, y: 9.0, z: -66 }, 16, 5.0, null),     // Stage 4 - Science Lab 1 (build11)
+  addUniversityNameSign({ x: -86, y: 9.0, z: -78 }, 18, 5.5, null),   // Stage 5 - Dept. of CS & Cybersecurity (build15)
+  addUniversityNameSign({ x: 10, y: 8.5, z: -10 }, 14, 4.5, null),    // Central campus
 ];
 
 
@@ -1093,9 +1182,12 @@ const animate = () => {
       }
     }
     updateMovement();
-    // Keep NUTECH logo billboards facing the camera
+    // Keep NUTECH logo billboards and name signs facing the camera
     if (typeof logoBillboards !== "undefined") {
       logoBillboards.forEach((b) => b.lookAt(camera.position));
+    }
+    if (typeof universityNameSigns !== "undefined") {
+      universityNameSigns.forEach((s) => { if (s.userData.isLogoBillboard) s.lookAt(camera.position); });
     }
     // BreachQuest objective marker + interaction prompt
     if (typeof updateObjectiveMarker === "function") updateObjectiveMarker();

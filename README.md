@@ -1,6 +1,8 @@
-# FUO West Campus Virtual Tour
+# NUTECH BreachQuest: The Missing Paper (3D Campus Virtual Tour)
 
-A interactive 3D virtual tour application for Federal University Otuoke's West Campus, built with Three.js and modern web technologies.
+![NUTECH Logo](public/Logo-nutech.png)
+
+An interactive 3D campus escape-room / virtual tour for the **National University of Technology (NUTECH), I-12 Islamabad**, built with Three.js and modern web technologies.
 
 ![Campus Preview](icon2.png)
 
@@ -151,7 +153,7 @@ Project Link: [fuowestcampv7.netlify.app]
 
 ## Acknowledgments
 
-- Federal University Otuoke
+- NATIONAL UNIVERSITY OF TECHNOLOGY
 - Three.js community
 - Contributors and testers
 - GSAP community
