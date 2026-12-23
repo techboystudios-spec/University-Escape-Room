@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="icon2.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
+    <link rel="stylesheet" href="style.css" />
+    <title>FUO West Campus VT</title>
+  </head>
+  <body>
+    <canvas id="webgl"></canvas>
+
+    <div id="fallbackError" >
+      <div id="fallbackErrorInnerDiv" >
+        <h2 style="color: #d32f2f; margin-bottom: 15px;">Unable to Load 3D Environment</h2>
+        <p style="margin-bottom: 15px; color: #333;">We apologize, but we couldn't load the 3D campus tour. This might be due to:</p>
+        <ul>
+          <li>Limited device capabilities</li>
+          <li>Slow internet connection</li>
+          <li>Insufficient system resources</li>
+        </ul>
+        <p style="margin-bottom: 15px; color: #333;">You can:</p>
+        <ul style="text-align: left; color: #555; padding-left: 20px;">
+          <li>Try refreshing the page</li>
+          <li>Use a different device or browser</li>
+          <li>Check your internet connection</li>
+        </ul>
+        <div id="fallbackErrorButtonDiv">
+          <button  id="retryButton" onclick="location.reload()" >Retry Loading 3D</button>
+          <button id="showBackupMap">View 2D Map</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="df">
+      <img src="img/DF6.png" alt="" srcset="" />
+    </div>
+    <nav>
+      <a href="/">Fuo West Camp Tour</a>
+      <ul>
+        <input
+          type="search"
+          name=""
+          id="search"
+          class="searchBox"
+          placeholder="Go to..."
+        />
+        <li><button id="openInfobox"><i class="fa-solid fa-bars"></i></button></li>
+      </ul>
+    </nav>
+    <div id="searchResults" class="search-results"></div>
+    <h3 class="title">Welcome to FUO</h3>
+    <p class="title1">+</p>
+
+    <div class="page" id="page1">
+      <h2>
+        Welcome To Federal University Otuoke <br />
+        Virtual Tour(West Campus)
+      </h2>
+      <div class="content">
+        <p>
+          Welcome to our interactive virtual campus tour.
+          This immersive experience allows you to explore the Federal University Otuoke campus environment in detail.
+        </p>
+        <br />
+        <h3><b>Navigation Guide:</b></h3>
+        <ul>
+          <li>Follow the interactive tour guide for the optimal experience.</li>
+          <li>
+            Navigate to specific locations using the search bar or access the comprehensive location directory through the menu.
+          </li>
+          <li>Follow the highlighted path (red line) to reach your selected destination.</li>
+          <li>Utilize the quick navigation feature by selecting the "Jump" option.</li>
+          <li>Access the interactive 2D map view for a comprehensive campus overview.</li>
+          <li>
+            Select building indicators to view detailed information about campus facilities.
+          </li>
+          <li>
+            We value your experience - please share your feedback to help us improve.
+          </li>
+        </ul>
+      </div>
+      <br />
+      <span id="close">continue</span>
+    </div>
+
+    <div id="unMute" class="sound">
+      <button><i class="fa-solid fa-volume-xmark"></i></button>
+    </div>
+    <div id="mute" class="sound">
+      <button> <i class="fa-solid fa-volume-high"></i></button>
+    </div>
+
+    <div class="speed">
+      <button id="increaseSpeed">x1</button>
+    </div>
+
+    <div class="teleport">
+      <button id="teleportBtn" style="display: none">Jump</button>
+    </div>
+
+    <div class="hideArrowDiv">
+      <button id="hideArrow" style="display: none">hide arrow</button>
+    </div>
+
+    <div id="controls">
+      <button id="up">↑ </button>
+      <button id="down">↓ </button>
+    </div>
+
+    <div id="winScreen">
+      <div class="cover">
+        <p class="win">You Won!</p>
+        <p><b>Username:</b></p>
+        <p id="winText"></p>
+        <p><b> best search: </b></p>
+        <p id="winScore"></p>
+        <br />
+
+        <div style="display: flex">
+          <button id="retry">Retry</button>
+          <button id="nextLevel">Level 2</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="Minimap" id="Minimap">
+      <img src="/img/topV1.png" alt="map" srcset="" id="smallMap" />
+    </div>
+
+    <div class="Mainmap" id="Mainmap">
+      <div class="map-container">
+        <img src="/img/topV1.png" alt="map" srcset="" />
+        <div class="hotspot" data-building="main-gate" id="main-gate"></div>
+        <div class="hotspot" data-building="fountain-Block" id="fountain-Block"></div>
+        <div class="hotspot" data-building="gen-Lib" id="gen-Lib" ></div>
+        <div class="hotspot" data-building="FB-1" id="FB-1" ></div>
+        <div class="hotspot" data-building="FB-2" id="FB-2" ></div>
+        <div class="hotspot" data-building="FB-3" id="FB-3" ></div>
+        <div class="hotspot" data-building="LT-A" id="LT-A" ></div>
+        <div class="hotspot" data-building="LT-B" id="LT-B"></div>
+        <div class="hotspot" data-building="law-Block" id="law-Block" ></div>
+        <div class="hotspot" data-building="e-lib" id="e-lib" ></div>
+        <div class="hotspot" data-building="sp-Hall" id="sp-Hall" ></div>
+        <div class="hotspot" data-building="SL-1" id="SL-1" ></div>
+        <div class="hotspot" data-building="SL-2" id="SL-2" ></div>
+        <div class="hotspot" data-building="FS-NLT" id="FS-NLT" ></div>
+        <div class="hotspot" data-building="new-Of" id="new-Of" ></div>
+        <div class="hotspot" data-building="sug-B" id="sug-B" ></div>
+
+        <span id="hide2">x</span>
+        <div id="building-info" class="info-panel">Click on hotspots to get information</div>
+      </div>
+  </div>
+
+
+    <div id="loadingP">
+      <div id="firstPage">
+        <img src="img/otk.png" alt="" srcset="" />
+        <h2 class="bigText">
+          Welcome to FUO<br />West Campus <br />
+          Virtual Tour
+        </h2>
+        <p>..Build and build..</p>
+
+        <br />
+        <h3 id="firstLoad">VT <span id="count">0%</span></h3>
+        <div id="afterLoad">
+          <button id="secLoad">START</button>
+        </div>
+      </div>
+    </div>
+
+    <h3 id="guideLine"><span id="destination"></span></h3>
+
+    <div class="sideBar" id="sideBar">
+      <p>Where do you want to go?</p>
+      <ul>
+        <li id="build2">General Library</li>
+        <li id="build9">E - library</li>
+        <li id="build14">Office</li>
+
+        <div class="faculty-group">
+          <h4>Faculty of Science</h4>
+          <select class="faculty-select" id="scienceBuildings">
+            <option value="">Select Building</option>
+            <option value="build3" id="build3">Faculty building 1 (FB1)</option>
+            <option value="build11" id="build11">Science Lab 1</option>
+            <option value="build12" id="build12">Science Lab 2</option>
+            <option value="build13" id="build13">
+              Faculty of science New Lecture Theater
+            </option>
+            <option value="build15" id="build15">Department of Computer Science, Informatics and Cybersecurity</option>
+          </select>
+        </div>
+
+        <div class="faculty-group">
+          <h4>Faculty of Law</h4>
+          <select class="faculty-select" id="lawBuildings">
+            <option value="">Select Building</option>
+            <option value="build1" id="build1">Fountain Block</option>
+            <option value="build8" id="build8">Law Block</option>
+          </select>
+        </div>
+        <!-- reminder i want to ask if it okay to ask if adding id to the option element is ok(i sha did it cos of  error) -->
+        <div class="faculty-group">
+          <h4>Faculty of Humanities</h4>
+          <select class="faculty-select" id="humanBuildings">
+            <option value="">Select Building</option>
+
+            <option value="build10" id="build10">Sports Hall</option>
+            <option value="build6" id="build6">Lecture Theater A (LTA)</option>
+            <option value="build7" id="build7">Lecture Theater B (LTB)</option>
+            <option value="build5" id="build5">Faculty building 3 (FB3)</option>
+          </select>
+        </div>
+
+        <div class="faculty-group">
+          <h4>Faculty of Education</h4>
+          <select class="faculty-select" id="eduBuildings">
+            <option value="">Select Building</option>
+            <option value="build4" id="build4">Faculty building 2 (FB2)</option>
+          </select>
+        </div>
+
+        <!-- <li id="hideArrow" style="background-color: black">Hide arrow</li> -->
+      </ul>
+      <p id="takeGuide">Help?</p>
+      <p id="feedbackBtn">Give feedback</p>
+      <span id="hide">x</span>
+    </div>
+      
+    </button>
+
+    <!-- <footer style="text-align: center;">
+    <p>Developed by Awulor Chukwudi Francis </p>
+</footer> -->
+
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

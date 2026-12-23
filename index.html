@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/Logo-nutech.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
+    <link rel="stylesheet" href="style.css" />
+    <title>NUTECH BreachQuest: The Missing Paper</title>
+  </head>
+  <body>
+    <canvas id="webgl"></canvas>
+
+    <div id="fallbackError" >
+      <div id="fallbackErrorInnerDiv" >
+        <h2 style="color: #d32f2f; margin-bottom: 15px;">Unable to Load 3D Environment</h2>
+        <p style="margin-bottom: 15px; color: #333;">We apologize, but we couldn't load the 3D campus tour. This might be due to:</p>
+        <ul>
+          <li>Limited device capabilities</li>
+          <li>Slow internet connection</li>
+          <li>Insufficient system resources</li>
+        </ul>
+        <p style="margin-bottom: 15px; color: #333;">You can:</p>
+        <ul style="text-align: left; color: #555; padding-left: 20px;">
+          <li>Try refreshing the page</li>
+          <li>Use a different device or browser</li>
+          <li>Check your internet connection</li>
+        </ul>
+        <div id="fallbackErrorButtonDiv">
+          <button  id="retryButton" onclick="location.reload()" >Retry Loading 3D</button>
+          <button id="showBackupMap">View 2D Map</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="df">
+      <img src="/Logo-nutech.png" alt="NUTECH Logo" />
+    </div>
+    <nav>
+      <a href="/" class="brand">
+        <img src="/Logo-nutech.png" alt="NUTECH" class="brand-logo" />
+        <span>NUTECH BreachQuest</span>
+      </a>
+      <ul>
+        <input
+          type="search"
+          name=""
+          id="search"
+          class="searchBox"
+          placeholder="Go to..."
+        />
+        <li><button id="openInfobox" aria-label="Open menu"><i class="fa-solid fa-bars"></i></button></li>
+      </ul>
+    </nav>
+    <div id="searchResults" class="search-results"></div>
+    <div class="title campus-title"><img src="/Logo-nutech.png" alt="NUTECH logo" class="title-logo"><span>National University of Technology<br><small>I-12, Islamabad</small></span></div>
+    <p class="title1">+</p>
+
+    <!-- Mission HUD -->
+    <div id="missionHUD" aria-live="polite">
+      <div class="hud-top">
+        <div class="hud-brand"><img src="/Logo-nutech.png" alt="" class="hud-logo"><span>BREACHQUEST</span></div>
+        <div class="hud-stats">
+          <div class="hud-item"><span class="hud-label">Stage</span><span id="hudStage" class="hud-value">0 / 5</span></div>
+          <div class="hud-item"><span class="hud-label">Time</span><span id="hudTimer" class="hud-value timer">15:00</span></div>
+          <div class="hud-item"><span class="hud-label">Score</span><span id="hudScore" class="hud-value">0</span></div>
+        </div>
+        <div class="hud-actions">
+          <button id="pauseBtn" class="hud-mini-btn" type="button" aria-expanded="false" aria-controls="pauseMenu"><i class="fa-solid fa-pause"></i> Pause</button>
+          <button id="evidenceToggle" class="hud-mini-btn" type="button" aria-expanded="false" aria-controls="evidencePanel"><i class="fa-solid fa-folder-open"></i> Evidence</button>
+        </div>
+      </div>
+      <div class="hud-objective-wrap">
+        <div class="objective-row">
+          <span class="hud-label">Current Objective</span>
+          <span id="hudDistance" class="hud-distance">Distance: --</span>
+        </div>
+        <p id="hudObjective" class="hud-objective">Read the briefing and press START MISSION.</p>
+      </div>
+      <div id="evidencePanel" class="evidence-panel" style="display:none;">
+        <p class="evidence-title">Evidence Board <span class="evidence-subtitle">(click unlocked evidence to review)</span></p>
+        <ul id="evidenceList" class="evidence-list">
+          <li data-evidence="1" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 1: Phishing log (Fountain Block)</span><span class="ev-action">LOCKED</span></li>
+          <li data-evidence="2" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 2: Caesar note (General Library)</span><span class="ev-action">LOCKED</span></li>
+          <li data-evidence="3" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 3: SHA-256 hash report (E-Library)</span><span class="ev-action">LOCKED</span></li>
+          <li data-evidence="4" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 4: SQLi log (Science Lab 1)</span><span class="ev-action">LOCKED</span></li>
+          <li data-evidence="5" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 5: Firewall/port log (Dept. of CS &amp; Cybersecurity)</span><span class="ev-action">LOCKED</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Pause Menu -->
+    <div id="pauseMenu" class="modal-overlay" style="display:none;" aria-hidden="true">
+      <div class="modal-card pause-card">
+        <div class="modal-top">
+          <p class="modal-stage">MISSION PAUSED</p>
+          <button id="pauseClose" class="modal-close" aria-label="Close">&times;</button>
+        </div>
+        <h2 class="modal-title">BreachQuest Paused</h2>
+        <p class="modal-story">The timer is paused. Resume when you're ready to continue the investigation.</p>
+        <div class="pause-actions">
+          <button id="resumeMission" class="primary-btn" type="button"><i class="fa-solid fa-play"></i> Resume Mission</button>
+          <button id="restartMission" class="ghost-btn pause-secondary" type="button"><i class="fa-solid fa-rotate-right"></i> Restart Mission</button>
+          <button id="pauseMuteToggle" class="ghost-btn pause-secondary" type="button"><i class="fa-solid fa-headphones"></i> Ambience: ON</button>
+          <button id="pauseSfxToggle" class="ghost-btn pause-secondary" type="button"><i class="fa-solid fa-bell"></i> SFX: ON</button>
+        </div>
+        <div class="pause-help">
+          <p class="pause-help-title">PC Controls</p>
+          <ul>
+            <li><b>W / A / S / D</b> or Arrow keys &mdash; Move / turn</li>
+            <li><b>Mouse</b> &mdash; Look around</li>
+            <li><b>E</b> or Click &mdash; Interact with active terminal/info block</li>
+            <li><b>Esc</b> &mdash; Pause / close menus</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- Suspense alert banner -->
+    <div id="alertBanner" class="alert-banner" role="status" aria-live="assertive"></div>
+
+    <!-- Interaction prompt -->
+    <div id="interactPrompt" class="interact-prompt" aria-live="polite"></div>
+
+    <!-- Twist cut-in -->
+    <div id="twistOverlay" class="twist-overlay" style="display:none;" aria-live="assertive">
+      <div class="twist-card">
+        <p class="twist-kicker">MID-MISSION TWIST</p>
+        <h3 id="twistTitle">The Student Was Framed</h3>
+        <p id="twistText"></p>
+        <button id="twistClose" class="primary-btn" type="button">Continue Mission</button>
+      </div>
+    </div>
+
+    <div class="page" id="page1">
+      <div class="briefing-header">
+        <img src="/Logo-nutech.png" alt="NUTECH Logo" class="briefing-logo" />
+        <p class="briefing-kicker">National University of Technology, I-12 Islamabad &bull; CS290 Information Security &bull; Fall 2026</p>
+        <h2>NUTECH BreachQuest:<br /><span class="accent">The Missing Paper</span></h2>
+      </div>
+      <div class="content">
+        <p class="briefing-alert"><i class="fa-solid fa-triangle-exclamation"></i> 02:00 AM INTRUSION DETECTED &mdash; Academic buildings on lockdown.</p>
+        <p>
+          A student account (<b>cs_student_26</b>) was caught accessing restricted exam folders on the Department of Computer Science server.
+          The CS290 final exam paper is at risk of being leaked or wiped. You are the <b>Student Cyber-Forensics Lead</b> on the NUTECH Incident Response Team.
+        </p>
+        <p class="briefing-stakes"><b>Stakes:</b> You have <b>15:00</b> to follow the trail, solve 5 security challenges, catch the real culprit, and secure the original paper.</p>
+        <div class="briefing-objectives">
+          <h3><i class="fa-solid fa-list-check"></i> Mission Objectives</h3>
+          <ul>
+            <li><b>Stage 1 &mdash; Fountain Block:</b> Investigate the spear-phishing breach (CIA Triad).</li>
+            <li><b>Stage 2 &mdash; General Library:</b> Decrypt the thief's Caesar cipher note.</li>
+            <li><b>Stage 3 &mdash; E-Library:</b> Verify file integrity with a SHA-256 prefix.</li>
+            <li><b>Stage 4 &mdash; Science Lab 1:</b> Identify the SQL injection bypass.</li>
+            <li><b>Stage 5 &mdash; Dept. of CS &amp; Cybersecurity:</b> Kill the exfiltration on HTTPS port 443.</li>
+          </ul>
+        </div>
+        <label class="agent-label" for="agentNameInput">Incident Responder Name (Agent)</label>
+        <input id="agentNameInput" class="agent-input" type="text" maxlength="28" placeholder="Enter your agent name" />
+        <p class="briefing-note"><b>How to play:</b> Follow the red path/marker to the active building. When you get close, look at the glowing terminal/info block and press <b>E</b> (or click it) to open the puzzle. The timer pauses while a puzzle terminal is open so you can focus on solving.</p>
+      </div>
+      <div class="briefing-actions">
+        <button id="close" class="primary-btn">START MISSION</button>
+      </div>
+    </div>
+
+    <div id="unMute" class="sound">
+      <button aria-label="Enable ambience"><i class="fa-solid fa-volume-xmark"></i></button>
+    </div>
+    <div id="mute" class="sound">
+      <button aria-label="Disable ambience"><i class="fa-solid fa-headphones"></i></button>
+    </div>
+
+    <div class="speed">
+      <button id="increaseSpeed">x1</button>
+    </div>
+
+    <div class="teleport">
+      <button id="teleportBtn" style="display: none">Jump</button>
+    </div>
+
+    <div id="controls">
+      <button id="up">&#x2191;</button>
+      <button id="down">&#x2193;</button>
+    </div>
+
+    <!-- Puzzle Modal -->
+    <div id="puzzleModal" class="modal-overlay" style="display:none;">
+      <div class="modal-card puzzle-card">
+        <div class="modal-top">
+          <p id="puzzleStage" class="modal-stage">STAGE</p>
+          <button id="puzzleClose" class="modal-close" aria-label="Close">&times;</button>
+        </div>
+        <h2 id="puzzleTitle" class="modal-title"></h2>
+        <p id="puzzleTopic" class="topic-badge"></p>
+        <p id="puzzleStory" class="modal-story"></p>
+        <div class="clue-box">
+          <p class="clue-label"><i class="fa-solid fa-terminal"></i> Evidence / Clue</p>
+          <pre id="puzzleClue" class="clue-text"></pre>
+        </div>
+        <p id="puzzleFormat" class="format-text"></p>
+        <div class="puzzle-actions-row">
+          <button id="puzzleHintBtn" class="ghost-btn" type="button"><i class="fa-regular fa-lightbulb"></i> Show Hint (-20 pts)</button>
+          <span id="puzzleAttempts" class="attempts-text">Attempts: 0</span>
+        </div>
+        <p id="puzzleHint" class="hint-text" style="display:none;"></p>
+        <label class="answer-label" for="puzzleAnswer">Your answer</label>
+        <input id="puzzleAnswer" class="answer-input" type="text" autocomplete="off" placeholder="Type answer here..." />
+        <p id="puzzleFeedback" class="feedback"></p>
+        <div class="modal-actions">
+          <button id="puzzleSubmit" class="primary-btn" type="button">Submit Answer</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Victory / Failure Screen -->
+    <div id="winScreen">
+      <div class="cover debrief-card">
+        <img src="/Logo-nutech.png" alt="NUTECH Logo" class="debrief-logo" />
+        <p id="debriefStatus" class="win">PAPER SECURED &amp; CASE CLOSED</p>
+        <p id="debriefSub" class="debrief-sub">NUTECH Incident Response &mdash; Mission Debrief</p>
+        <div class="debrief-grid">
+          <div class="debrief-item"><span class="debrief-label">Agent</span><span id="winAgent" class="debrief-value"></span></div>
+          <div class="debrief-item"><span class="debrief-label">Score</span><span id="winScore" class="debrief-value"></span></div>
+          <div class="debrief-item"><span class="debrief-label">Time Remaining</span><span id="winTime" class="debrief-value"></span></div>
+        </div>
+        <p id="winText" class="debrief-text"></p>
+        <div class="debrief-actions">
+          <button id="retry" class="primary-btn">Play Again</button>
+          <button id="nextLevel" style="display:none">Level 2</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="Minimap" id="Minimap">
+      <img src="/img/topV1.png" alt="map" srcset="" id="smallMap" />
+    </div>
+
+    <div class="Mainmap" id="Mainmap">
+      <div class="map-container">
+        <img src="/img/topV1.png" alt="map" srcset="" />
+        <div class="hotspot" data-building="main-gate" id="main-gate"></div>
+        <div class="hotspot" data-building="fountain-Block" id="fountain-Block"></div>
+        <div class="hotspot" data-building="gen-Lib" id="gen-Lib" ></div>
+        <div class="hotspot" data-building="FB-1" id="FB-1" ></div>
+        <div class="hotspot" data-building="FB-2" id="FB-2" ></div>
+        <div class="hotspot" data-building="FB-3" id="FB-3" ></div>
+        <div class="hotspot" data-building="LT-A" id="LT-A" ></div>
+        <div class="hotspot" data-building="LT-B" id="LT-B"></div>
+        <div class="hotspot" data-building="law-Block" id="law-Block" ></div>
+        <div class="hotspot" data-building="e-lib" id="e-lib" ></div>
+        <div class="hotspot" data-building="sp-Hall" id="sp-Hall" ></div>
+        <div class="hotspot" data-building="SL-1" id="SL-1" ></div>
+        <div class="hotspot" data-building="SL-2" id="SL-2" ></div>
+        <div class="hotspot" data-building="FS-NLT" id="FS-NLT" ></div>
+        <div class="hotspot" data-building="new-Of" id="new-Of" ></div>
+        <div class="hotspot" data-building="sug-B" id="sug-B" ></div>
+
+        <span id="hide2">x</span>
+        <div id="building-info" class="info-panel">Click on hotspots to get information</div>
+      </div>
+  </div>
+
+
+    <div id="loadingP">
+      <div id="firstPage">
+        <img src="/Logo-nutech.png" alt="NUTECH Logo" class="loading-logo" />
+        <p class="loading-kicker">CS290 Information Security &bull; Fall 2026</p>
+        <h2 class="bigText">
+          NUTECH BreachQuest<br /><span class="accent">The Missing Paper</span>
+        </h2>
+        <p class="loading-sub">A 3D Cybersecurity Escape Room</p>
+
+        <br />
+        <h3 id="firstLoad">Loading mission assets... <span id="count">0%</span></h3>
+        <div id="afterLoad">
+          <button id="secLoad">ENTER CAMPUS</button>
+        </div>
+      </div>
+    </div>
+
+    <h3 id="guideLine"><span id="destination"></span></h3>
+
+    <div class="sideBar" id="sideBar">
+      <p class="sidebar-title">Mission Locations</p>
+      <ul>
+        <li id="build2">General Library</li>
+        <li id="build9">E - library</li>
+        <li id="build14">Office</li>
+
+        <div class="faculty-group">
+          <h4>Faculty of Science</h4>
+          <select class="faculty-select" id="scienceBuildings">
+            <option value="">Select Building</option>
+            <option value="build3" id="build3">Faculty building 1 (FB1)</option>
+            <option value="build11" id="build11">Science Lab 1</option>
+            <option value="build12" id="build12">Science Lab 2</option>
+            <option value="build13" id="build13">
+              Faculty of science New Lecture Theater
+            </option>
+            <option value="build15" id="build15">Department of Computer Science, Informatics and Cybersecurity</option>
+          </select>
+        </div>
+
+        <div class="faculty-group">
+          <h4>Faculty of Law</h4>
+          <select class="faculty-select" id="lawBuildings">
+            <option value="">Select Building</option>
+            <option value="build1" id="build1">Fountain Block</option>
+            <option value="build8" id="build8">Law Block</option>
+          </select>
+        </div>
+        <div class="faculty-group">
+          <h4>Faculty of Humanities</h4>
+          <select class="faculty-select" id="humanBuildings">
+            <option value="">Select Building</option>
+
+            <option value="build10" id="build10">Sports Hall</option>
+            <option value="build6" id="build6">Lecture Theater A (LTA)</option>
+            <option value="build7" id="build7">Lecture Theater B (LTB)</option>
+            <option value="build5" id="build5">Faculty building 3 (FB3)</option>
+          </select>
+        </div>
+
+        <div class="faculty-group">
+          <h4>Faculty of Education</h4>
+          <select class="faculty-select" id="eduBuildings">
+            <option value="">Select Building</option>
+            <option value="build4" id="build4">Faculty building 2 (FB2)</option>
+          </select>
+        </div>
+
+      </ul>
+      <p id="takeGuide">Help?</p>
+      <p id="feedbackBtn">Give feedback</p>
+      <span id="hide">x</span>
+    </div>
+
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>
