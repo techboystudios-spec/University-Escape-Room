@@ -794,10 +794,24 @@ function sanitizeBrandingMeshes(root) {
     /fosSign/i,
     /foeSign/i,
   ];
+  const texPatterns = [/otuoke/i, /federal/i, /fu[-_ ]?o/i];
   root.traverse((obj) => {
     const n = (obj.name || "").trim();
-    if (!n) return;
-    if (namePatterns.some((re) => re.test(n))) {
+    let hide = !!n && namePatterns.some((re) => re.test(n));
+
+    // Also hide meshes that use old branded textures (e.g. otuoke logo image).
+    if (!hide && obj.isMesh) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      hide = mats.some((m) => {
+        const tex = m && m.map;
+        if (!tex) return false;
+        const texName = (tex.name || "").toLowerCase();
+        const imgSrc = ((tex.image && (tex.image.src || tex.image.currentSrc)) || "").toLowerCase();
+        return texPatterns.some((re) => re.test(texName) || re.test(imgSrc));
+      });
+    }
+
+    if (hide) {
       obj.visible = false;
       // Also prevent raycast/click interactions on hidden branded nodes.
       obj.raycast = () => {};
