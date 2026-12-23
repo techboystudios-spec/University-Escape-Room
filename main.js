@@ -1,4 +1,4 @@
-﻿import * as THREE from "three";
+import * as THREE from "three";
 import "./style.css";
 import gsap from "gsap";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -125,6 +125,7 @@ let fb1Model;
 loader.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/land2.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     const model = gltf.scene;
     tree = model.getObjectByName("tree1");
 
@@ -190,6 +191,7 @@ loader2.setDRACOLoader(dloader2);
 loader2.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/innerFb1.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     const model = gltf.scene;
     model.visible = false;
     //fb1_innerStuff
@@ -215,6 +217,7 @@ let model1;
 loader3.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/backBuildings.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     model1 = gltf.scene;
     model1.visible = false;
     // Lab1;
@@ -248,6 +251,7 @@ let model2;
 loader4.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/backBuildingsOPTI.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     model2 = gltf.scene;
 
     // Lab1OPTI;
@@ -281,6 +285,7 @@ let model5;
 loader5.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/secLoad.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     model5 = gltf.scene;
     //library
     //fountainB
@@ -311,6 +316,7 @@ let model6;
 loader6.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/thirdLoad.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     model6 = gltf.scene;
     //BruceP
     //law
@@ -353,6 +359,7 @@ let model7;
 loader7.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/fouthLoad.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     model7 = gltf.scene;
     //fb3,fb2,lta,ltb,Sports
 
@@ -386,6 +393,7 @@ let model8;
 loader8.load(
   "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/fifthLoad.gltf",
   (gltf) => {
+    sanitizeBrandingMeshes(gltf.scene);
     model8 = gltf.scene;
     //extras
 
@@ -771,6 +779,31 @@ const universityNameSigns = [
   addUniversityNameSign({ x: 10, y: 8.5, z: -10 }, 14, 4.5, null),    // Central campus
 ];
 
+
+// Hide baked-in branding from remote GLTF models (old university logos/names/signboards).
+// The models are third-party hosted assets, so we sanitize them at load time.
+function sanitizeBrandingMeshes(root) {
+  if (!root) return;
+  const namePatterns = [
+    /otuoke/i,
+    /otu\s*-?\s*oke/i,
+    /federal/i,
+    /fu\s*o/i,
+    /signboard/i,
+    /signbooard/i,
+    /fosSign/i,
+    /foeSign/i,
+  ];
+  root.traverse((obj) => {
+    const n = (obj.name || "").trim();
+    if (!n) return;
+    if (namePatterns.some((re) => re.test(n))) {
+      obj.visible = false;
+      // Also prevent raycast/click interactions on hidden branded nodes.
+      obj.raycast = () => {};
+    }
+  });
+}
 
 const blockInfo = {
   Fb1Block: {
