@@ -116,6 +116,9 @@ dloader.setDecoderPath(
 dloader.setDecoderConfig({ type: "js" });
 loader.setDRACOLoader(dloader);
 
+const ASSET_BASE = import.meta.env.BASE_URL || "/";
+const assetUrl = (p) => `${ASSET_BASE}${String(p).replace(/^\/+/, "")}`;
+
 let buildings = [];
 let planeTrees = [];
 let infoBlocks = [];
@@ -123,7 +126,7 @@ let hidePlaceholder = [];
 
 let fb1Model;
 loader.load(
-  "/models/land2.gltf",
+  assetUrl("models/land2.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     const model = gltf.scene;
@@ -189,7 +192,7 @@ dloader2.setDecoderConfig({ type: "js" });
 loader2.setDRACOLoader(dloader2);
 
 loader2.load(
-  "/models/innerFb1.gltf",
+  assetUrl("models/innerFb1.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     const model = gltf.scene;
@@ -215,7 +218,7 @@ loader3.setDRACOLoader(dloader3);
 
 let model1;
 loader3.load(
-  "/models/backBuildings.gltf",
+  assetUrl("models/backBuildings.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model1 = gltf.scene;
@@ -249,7 +252,7 @@ loader4.setDRACOLoader(dloader4);
 
 let model2;
 loader4.load(
-  "/models/backBuildingsOPTI.gltf",
+  assetUrl("models/backBuildingsOPTI.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model2 = gltf.scene;
@@ -283,7 +286,7 @@ loader5.setDRACOLoader(dloader5);
 
 let model5;
 loader5.load(
-  "/models/secLoad.gltf",
+  assetUrl("models/secLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model5 = gltf.scene;
@@ -314,7 +317,7 @@ dloader6.setDecoderConfig({ type: "js" });
 loader6.setDRACOLoader(dloader6);
 let model6;
 loader6.load(
-  "/models/thirdLoad.gltf",
+  assetUrl("models/thirdLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model6 = gltf.scene;
@@ -357,7 +360,7 @@ dloader7.setDecoderConfig({ type: "js" });
 loader7.setDRACOLoader(dloader7);
 let model7;
 loader7.load(
-  "/models/fouthLoad.gltf",
+  assetUrl("models/fouthLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model7 = gltf.scene;
@@ -391,7 +394,7 @@ dloader8.setDecoderConfig({ type: "js" });
 loader8.setDRACOLoader(dloader8);
 let model8;
 loader8.load(
-  "/models/fifthLoad.gltf",
+  assetUrl("models/fifthLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model8 = gltf.scene;
@@ -674,7 +677,7 @@ moonHalo.lookAt(0, 0, 0);
 scene.add(moonHalo);
 
 // NUTECH logo billboards (3D branding)
-const logoTexture = new THREE.TextureLoader().load("/Logo-nutech.png");
+const logoTexture = new THREE.TextureLoader().load(assetUrl("Logo-nutech.png"));
 function addLogoBillboard(pos, width = 10, height = 10) {
   const mat = new THREE.MeshBasicMaterial({ map: logoTexture, transparent: true, side: THREE.DoubleSide });
   const geo = new THREE.PlaneGeometry(width, height);
@@ -757,7 +760,7 @@ function addUniversityNameSign(pos, width = 18, height = 5.5, yRotation = null) 
 
   const img = new Image();
   img.onload = () => draw(img);
-  img.src = "/Logo-nutech.png";
+  img.src = assetUrl("Logo-nutech.png");
   return mesh;
 }
 
