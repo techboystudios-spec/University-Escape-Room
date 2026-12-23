@@ -21,13 +21,14 @@ scene.add(camera);
 
 // Add renderer
 const renderer = new THREE.WebGLRenderer({
-  antialias: true,
+  antialias: (window.devicePixelRatio || 1) <= 1,
+  powerPreference: "high-performance",
   canvas: document.getElementById("webgl"),
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const isLowPowerDevice = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLowPowerDevice ? 1.25 : 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = false;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.45;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -462,19 +463,16 @@ const nightFillLight = new THREE.AmbientLight(0x8fa8cc, 0.3);
 scene.add(nightFillLight);
 
 // Warm emergency/corridor glow at the 5 mission entrances (placed after destinationCoords)
+// Kept to 1 light per entrance to reduce fragment-shader cost on low-end GPUs.
 const emergencyLights = [];
 function createCampusEmergencyLights() {
   ['build1', 'build2', 'build9', 'build11', 'build15'].forEach((id) => {
     const entry = getEntranceForBuilding(id);
     if (!entry) return;
-    const lamp = new THREE.PointLight(0xffb463, 2.6, 46, 1.4);
-    lamp.position.set(entry.x, 4.5, entry.z);
+    const lamp = new THREE.PointLight(0xffc07a, 2.2, 38, 1.6);
+    lamp.position.set(entry.x, 4.2, entry.z);
     scene.add(lamp);
     emergencyLights.push(lamp);
-    const cool = new THREE.PointLight(0x4aa3ff, 1.2, 40, 1.5);
-    cool.position.set(entry.x, 2.5, entry.z);
-    scene.add(cool);
-    emergencyLights.push(cool);
   });
 }
 
@@ -1206,26 +1204,39 @@ function hasReachedDestination() {
   return camera.position.distanceTo(destination) < DESTINATION_THRESHOLD;
 }
 
-// Animation loop
+// Animation loop (performance-tuned: throttle non-critical work, avoid per-frame allocations)
+const _fb1InnerPos = new THREE.Vector3(-47.17, 0, -63.87);
+let _lastUiTick = 0;
+let _lastBillboardTick = 0;
 const animate = () => {
   requestAnimationFrame(animate);
+  const now = performance.now();
+
   if (model1 && model2) {
     myLOD(250, model1, model2);
   }
 
-  if (fb1Model && fb1Inner) {
-    fb1Inner.visible = camera.position.distanceTo(new THREE.Vector3(-47.17, 0, -63.87)) < 150;
+  if (fb1Model && fb1Inner && (now - _lastUiTick > 200)) {
+    fb1Inner.visible = camera.position.distanceToSquared(_fb1InnerPos) < (150 * 150);
   }
 
-  // console.log(camera.rotation);
   if (tree) {
-    tree.quaternion.copy(camera.quaternion);
-  }
-  // console.log(camera.position);
-  if (tree) {
-    planeTrees.forEach((tree) => {
+    // Keep foliage cards facing the camera, but throttle to reduce CPU cost
+    if (now - _lastBillboardTick > 66) { // ~15fps is enough for billboard facing
       tree.quaternion.copy(camera.quaternion);
-    });
+      for (let i = 0; i < planeTrees.length; i++) {
+        planeTrees[i].quaternion.copy(camera.quaternion);
+      }
+      // Keep NUTECH logo billboards and name signs facing the camera
+      for (let i = 0; i < logoBillboards.length; i++) {
+        logoBillboards[i].lookAt(camera.position);
+      }
+      for (let i = 0; i < universityNameSigns.length; i++) {
+        const s = universityNameSigns[i];
+        if (s.userData.isLogoBillboard) s.lookAt(camera.position);
+      }
+      _lastBillboardTick = now;
+    }
 
     // Check if we've reached the destination (road-side entrance)
     if (hasReachedDestination()) {
@@ -1243,7 +1254,7 @@ const animate = () => {
       drawPathToDestination(currentDestination);
     }
     if (walking) {
-      if (!walkSound.isPlaying) {
+      if (walkSound.buffer && !walkSound.isPlaying) {
         walkSound.play();
       }
     } else {
@@ -1252,23 +1263,20 @@ const animate = () => {
       }
     }
     updateMovement();
-    // Keep NUTECH logo billboards and name signs facing the camera
-    if (typeof logoBillboards !== "undefined") {
-      logoBillboards.forEach((b) => b.lookAt(camera.position));
-    }
-    if (typeof universityNameSigns !== "undefined") {
-      universityNameSigns.forEach((s) => { if (s.userData.isLogoBillboard) s.lookAt(camera.position); });
-    }
-    // BreachQuest objective marker + interaction prompt
-    if (typeof updateObjectiveMarker === "function") updateObjectiveMarker();
-    if (typeof updateInteractionPrompt === "function") updateInteractionPrompt();
 
-    // Live HUD hint when player reaches the active objective (PC)
-    if (gameState.started && !gameState.ended && !isPuzzleModalOpen() && !isPauseMenuOpen() && !isTwistOverlayOpen()) {
-      const current = getCurrentPuzzle();
-      if (current && interactableBlockKey === current.blockKey) {
-        setObjective("Objective reached: " + getPuzzleLocationName(current) + ". Press E or click the glowing terminal to open the puzzle.");
+    // Marker animation is cheap; keep smooth. Throttle raycasts/DOM prompt work.
+    if (typeof updateObjectiveMarker === "function") updateObjectiveMarker();
+    if (now - _lastUiTick > 150) {
+      if (typeof updateInteractionPrompt === "function") updateInteractionPrompt();
+
+      // Live HUD hint when player reaches the active objective (PC)
+      if (gameState.started && !gameState.ended && !isPuzzleModalOpen() && !isPauseMenuOpen() && !isTwistOverlayOpen()) {
+        const current = getCurrentPuzzle();
+        if (current && interactableBlockKey === current.blockKey) {
+          setObjective("Objective reached: " + getPuzzleLocationName(current) + ". Press E or click the glowing terminal to open the puzzle.");
+        }
       }
+      _lastUiTick = now;
     }
 
     renderer.render(scene, camera);
@@ -2301,11 +2309,24 @@ function updateInteractionPrompt() {
   const current = getCurrentPuzzle();
   if (!current) { prompt.style.display = 'none'; interactableBlockKey = null; lastInteractPrompt = ''; return; }
 
+  // Quick distance gate before expensive bounds/raycast checks
+  const entryQuick = getEntranceForBuilding(current.id);
+  if (entryQuick) {
+    const dx = camera.position.x - entryQuick.x;
+    const dz = camera.position.z - entryQuick.z;
+    if ((dx*dx + dz*dz) > (40 * 40)) {
+      interactableBlockKey = null;
+      if (prompt.style.display !== 'none') prompt.style.display = 'none';
+      lastInteractPrompt = '';
+      return;
+    }
+  }
+
   const blockObj = getActivePuzzleBlockMesh();
   let canInteract = isTerminalInRange(blockObj);
   if (!canInteract && !blockObj) {
     // Fallback when the model block isn't loaded: use the road-side entrance point.
-    const entry = getEntranceForBuilding(current.id);
+    const entry = entryQuick;
     if (entry) canInteract = camera.position.distanceTo(new THREE.Vector3(entry.x, 1.5, entry.z)) <= 12;
   }
 
