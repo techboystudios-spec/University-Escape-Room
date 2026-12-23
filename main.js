@@ -789,12 +789,17 @@ function sanitizeBrandingMeshes(root) {
     /otu\s*-?\s*oke/i,
     /federal/i,
     /fu\s*o/i,
+    /\bfuo\b/i,
+    /fuoBoard/i,
     /signboard/i,
     /signbooard/i,
     /fosSign/i,
     /foeSign/i,
+    /old[-_ ]?university/i,
+    /^postBoard(\.|$)/i,
+    /fountainBoardBlock/i,
   ];
-  const texPatterns = [/otuoke/i, /federal/i, /fu[-_ ]?o/i, /old[-_ ]?logo/i];
+  const texPatterns = [/otuoke/i, /federal/i, /fu[-_ ]?o/i, /\bfuo\b/i, /old[-_ ]?logo/i, /old[-_ ]?uni/i];
   const toRemove = [];
   root.traverse((obj) => {
     const n = (obj.name || "").trim();
