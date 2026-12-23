@@ -123,7 +123,7 @@ let hidePlaceholder = [];
 
 let fb1Model;
 loader.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/land2.gltf",
+  "/models/land2.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     const model = gltf.scene;
@@ -189,7 +189,7 @@ dloader2.setDecoderConfig({ type: "js" });
 loader2.setDRACOLoader(dloader2);
 
 loader2.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/innerFb1.gltf",
+  "/models/innerFb1.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     const model = gltf.scene;
@@ -215,7 +215,7 @@ loader3.setDRACOLoader(dloader3);
 
 let model1;
 loader3.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/backBuildings.gltf",
+  "/models/backBuildings.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model1 = gltf.scene;
@@ -249,7 +249,7 @@ loader4.setDRACOLoader(dloader4);
 
 let model2;
 loader4.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/backBuildingsOPTI.gltf",
+  "/models/backBuildingsOPTI.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model2 = gltf.scene;
@@ -283,7 +283,7 @@ loader5.setDRACOLoader(dloader5);
 
 let model5;
 loader5.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/secLoad.gltf",
+  "/models/secLoad.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model5 = gltf.scene;
@@ -314,7 +314,7 @@ dloader6.setDecoderConfig({ type: "js" });
 loader6.setDRACOLoader(dloader6);
 let model6;
 loader6.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/thirdLoad.gltf",
+  "/models/thirdLoad.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model6 = gltf.scene;
@@ -357,7 +357,7 @@ dloader7.setDecoderConfig({ type: "js" });
 loader7.setDRACOLoader(dloader7);
 let model7;
 loader7.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/fouthLoad.gltf",
+  "/models/fouthLoad.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model7 = gltf.scene;
@@ -391,7 +391,7 @@ dloader8.setDecoderConfig({ type: "js" });
 loader8.setDRACOLoader(dloader8);
 let model8;
 loader8.load(
-  "https://pub-b31e982753184189b0f63c0ce212b73f.r2.dev/glt/fifthLoad.gltf",
+  "/models/fifthLoad.gltf",
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
     model8 = gltf.scene;
