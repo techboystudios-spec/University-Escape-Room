@@ -4744,6 +4744,129 @@ function openFullCampusMap() {
   document.getElementById("Mainmap").style.display = "block";
 }
 
+// ===========================================================================
+// Rector portrait display boards placed throughout the campus (main gate,
+// central quad, libraries, lecture/faculty blocks, labs and offices).
+// One shared canvas texture + shared geometries keeps the cost minimal.
+// ===========================================================================
+function createRectorPortraitTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 768;
+  const ctx = canvas.getContext("2d");
+
+  const draw = (img) => {
+    const grad = ctx.createLinearGradient(0, 0, 0, 768);
+    grad.addColorStop(0, "#0a2f24");
+    grad.addColorStop(1, "#124a38");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 768);
+    ctx.strokeStyle = "#d8c07a";
+    ctx.lineWidth = 14;
+    ctx.strokeRect(10, 10, 492, 748);
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(26, 26, 460, 716);
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f3e0a8";
+    ctx.font = "bold 24px Arial";
+    ctx.fillText("NATIONAL UNIVERSITY OF TECHNOLOGY", 256, 58);
+
+    ctx.fillStyle = "#081b14";
+    ctx.fillRect(56, 96, 400, 528);
+    if (img) {
+      // 384x512 source scaled to an exact 3:4 portrait (384x512).
+      ctx.drawImage(img, 64, 104, 384, 512);
+    } else {
+      ctx.fillStyle = "#9fe3bf";
+      ctx.font = "bold 42px Arial";
+      ctx.fillText("RECTOR", 256, 360);
+    }
+    ctx.strokeStyle = "#d8c07a";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(60, 100, 392, 520);
+
+    ctx.fillStyle = "#f3e0a8";
+    ctx.font = "bold 38px Arial";
+    ctx.fillText("HON'BLE RECTOR", 256, 668);
+    ctx.fillStyle = "#9fe3bf";
+    ctx.font = "bold 20px Arial";
+    ctx.fillText("NUTECH  |  I-12, Islamabad", 256, 714);
+    tex.needsUpdate = true;
+  };
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  draw(null);
+  const img = new Image();
+  img.onload = () => draw(img);
+  img.src = assetUrl("rector.jpeg");
+  return tex;
+}
+
+function createRectorPortraits() {
+  const tex = createRectorPortraitTexture();
+  const photoMat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.FrontSide });
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xb99a5b, roughness: 0.45, metalness: 0.55 });
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x23313e, roughness: 0.7, metalness: 0.35 });
+
+  const postGeo = new THREE.BoxGeometry(0.14, 1.35, 0.14);
+  const baseGeo = new THREE.BoxGeometry(0.56, 0.10, 0.46);
+  const frameGeo = new THREE.BoxGeometry(1.16, 1.72, 0.09);
+  const photoGeo = new THREE.PlaneGeometry(1.06, 1.62);
+
+  const makeStand = (x, z, faceX, faceZ) => {
+    const stand = new THREE.Group();
+    stand.position.set(x, 0, z);
+    stand.rotation.y = Math.atan2(faceX - x, faceZ - z);
+    scene.add(stand);
+
+    const base = new THREE.Mesh(baseGeo, postMat);
+    base.position.y = 0.05;
+    const post = new THREE.Mesh(postGeo, postMat);
+    post.position.y = 0.72;
+    const frame = new THREE.Mesh(frameGeo, frameMat);
+    frame.position.y = 2.05;
+    registerCollisionMesh(frame);
+
+    const front = new THREE.Mesh(photoGeo, photoMat);
+    front.position.set(0, 2.05, 0.048);
+    const back = new THREE.Mesh(photoGeo, photoMat);
+    back.position.set(0, 2.05, -0.048);
+    back.rotation.y = Math.PI;
+    stand.add(base, post, frame, front, back);
+  };
+
+  // Gate + central campus (prominent, immediately visible on arrival).
+  makeStand(114.5, 202.5, 129.5, 215.2);
+  makeStand(13.5, -5.5, 10, 4);
+
+  // One portrait near the approach to each major building around campus.
+  const portraitBuildings = [
+    "build1", "build2", "build3", "build6", "build8",
+    "build9", "build10", "build11", "build14", "build15",
+  ];
+  portraitBuildings.forEach((id) => {
+    const entry = getEntranceForBuilding(id);
+    const c = destinationCoords[id];
+    if (!entry || !c) return;
+    // Approach direction from the road point toward the building center.
+    let dx = c.x - entry.x;
+    let dz = c.z - entry.z;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len;
+    dz /= len;
+    // Stand 3.2m to the side of the approach, clear of the road and doorway.
+    const sx = entry.x - dz * 3.2;
+    const sz = entry.z + dx * 3.2;
+    makeStand(sx, sz, entry.x, entry.z);
+  });
+}
+
+createRectorPortraits();
+
 //glory be to God!!
 
 
