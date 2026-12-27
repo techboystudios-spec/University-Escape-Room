@@ -232,13 +232,15 @@
       </div>
     </div>
 
-    <div class="Minimap" id="Minimap">
-      <img src="/img/topV1.png" alt="map" srcset="" id="smallMap" />
+    <div class="Minimap" id="Minimap" title="Campus map — click to expand">
+      <div class="minimap-head"><span>CAMPUS MAP</span><span>&#x2197;</span></div>
+      <canvas id="minimapCanvas" width="312" height="364"></canvas>
+      <div class="minimap-location"><span class="minimap-dot"></span><span id="minimapLocation">Locating...</span></div>
     </div>
 
     <div class="Mainmap" id="Mainmap">
       <div class="map-container">
-        <img src="/img/topV1.png" alt="map" srcset="" />
+        <canvas id="mainmapCanvas" width="600" height="700"></canvas>
         <div class="hotspot" data-building="main-gate" id="main-gate"></div>
         <div class="hotspot" data-building="fountain-Block" id="fountain-Block"></div>
         <div class="hotspot" data-building="gen-Lib" id="gen-Lib" ></div>

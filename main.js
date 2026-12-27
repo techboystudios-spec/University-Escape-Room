@@ -1751,6 +1751,7 @@ const animate = () => {
   updateEmergencyLights(now);
   updateGateGuard(now);
   updateCampusCat(now, dt);
+  updateMinimap(now);
 
   // Keep foliage cards and signs facing the camera (~15fps is enough)
   if (now - _lastBillboardTick > 66) {
@@ -1952,14 +1953,14 @@ tour.addStep({
   id: "smallMap",
   text: `<div style="text-align: left; padding-bottom: 40px;">
     <h3 style="margin-bottom: 8px; color: #4CAF50;">Campus Overview</h3>
-    <p>Access the interactive campus map:</p>
+    <p>Live minimap and interactive campus map:</p>
     <ul style="margin-top: 8px; padding-left: 20px;">
-      <li>View complete campus layout of National University of Technology, I-12 Islamabad</li>
-      <li>Locate buildings and facilities</li>
-      <li>Get more info about specific locations</li>
+      <li>Your live position and heading appear on the minimap</li>
+      <li>The highlighted label shows which building you are at</li>
+      <li>Click the minimap to expand the full campus map</li>
     </ul>
   </div>`,
-  attachTo: { element: "#smallMap", on: "top" },
+  attachTo: { element: "#Minimap", on: "left" },
   buttons: [
     { text: "Next", action: tour.next, classes: "shepherd-button-primary" },
   ],
@@ -3666,10 +3667,7 @@ document
   .getElementById("teleportBtn")
   .addEventListener("click", teleportToDestination);
 
-document.getElementById("Minimap").addEventListener("click", () => {
-  let map1 = document.getElementById("Mainmap");
-  map1.style.display = "block";
-});
+document.getElementById("Minimap").addEventListener("click", openFullCampusMap);
 
 document.getElementById("hide2").addEventListener("click", () => {
   let map1 = document.getElementById("Mainmap");
@@ -4523,7 +4521,228 @@ document.getElementById("showBackupMap").addEventListener("click", () => {
   document.getElementById("fallbackError").style.display = "none";
   document.getElementById("Mainmap").style.backgroundColor = "black";
   document.getElementById("hide2").style.display = "none";
+  renderFullCampusMap();
 });
+
+// ===========================================================================
+// Live campus minimap (always visible on the right) + full interactive map.
+// Driven by the real road graph and building coordinates, so the player's
+// position, heading, current building and active objective stay accurate.
+// ===========================================================================
+const HOTSPOT_TARGETS = {
+  "main-gate": [118, 205],
+  "fountain-Block": "build1",
+  "gen-Lib": "build2",
+  "FB-1": "build3",
+  "FB-2": "build4",
+  "FB-3": "build5",
+  "LT-A": "build6",
+  "LT-B": "build7",
+  "law-Block": "build8",
+  "e-lib": "build9",
+  "sp-Hall": "build10",
+  "SL-1": "build11",
+  "SL-2": "build12",
+  "FS-NLT": "build13",
+  "new-Of": "build14",
+  "sug-B": "build15",
+};
+
+let mapBounds = null;
+let _lastMinimapTick = 0;
+let lastLocationLabel = "";
+
+function ensureMapBounds() {
+  if (mapBounds) return mapBounds;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const include = (x, z) => {
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+  };
+  roadNodes.forEach((n) => include(n.pos.x, n.pos.z));
+  Object.values(destinationCoords).forEach((c) => include(c.x, c.z));
+  include(118, 205); // main gate
+  mapBounds = { minX: minX - 25, maxX: maxX + 25, minZ: minZ - 25, maxZ: maxZ + 25 };
+  return mapBounds;
+}
+
+function getMapTransform(w, h) {
+  const b = ensureMapBounds();
+  const pad = 18;
+  const scale = Math.min((w - pad * 2) / (b.maxX - b.minX), (h - pad * 2) / (b.maxZ - b.minZ));
+  return {
+    scale,
+    offX: (w - (b.maxX - b.minX) * scale) / 2,
+    offY: (h - (b.maxZ - b.minZ) * scale) / 2,
+    P: (x, z) => ({
+      x: (w - (b.maxX - b.minX) * scale) / 2 + (x - b.minX) * scale,
+      y: (h - (b.maxZ - b.minZ) * scale) / 2 + (z - b.minZ) * scale,
+    }),
+  };
+}
+
+function getCurrentBuilding() {
+  let best = null, bestDist = Infinity;
+  Object.entries(destinationCoords).forEach(([id, c]) => {
+    const d = Math.hypot(camera.position.x - c.x, camera.position.z - c.z);
+    if (d < bestDist) { bestDist = d; best = { id, dist: d }; }
+  });
+  const gateDist = Math.hypot(camera.position.x - 118, camera.position.z - 205);
+  if (gateDist < 30 && gateDist < bestDist) {
+    return { id: "main-gate", name: "Main Gate", dist: gateDist };
+  }
+  const entry = locations.find((l) => l.id === best.id);
+  return { id: best.id, name: entry ? entry.name : best.id, dist: bestDist };
+}
+
+function formatLocationLabel(cur) {
+  if (cur.dist <= 26) return "At " + cur.name;
+  if (cur.dist <= 55) return "Near " + cur.name + " (" + Math.round(cur.dist) + "m)";
+  return "Nearest: " + cur.name + " (" + Math.round(cur.dist) + "m)";
+}
+
+function drawCampusMap(canvas, detailed = false) {
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height;
+  const { P } = getMapTransform(w, h);
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#0b1423";
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle night grid.
+  ctx.strokeStyle = "rgba(125,242,178,0.06)";
+  ctx.lineWidth = 1;
+  const gridStep = detailed ? 50 : 36;
+  for (let gx = 0; gx < w; gx += gridStep) {
+    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
+  }
+  for (let gy = 0; gy < h; gy += gridStep) {
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+  }
+
+  // Campus road graph.
+  ctx.strokeStyle = "#2b3d55";
+  ctx.lineWidth = detailed ? 5 : 2.5;
+  ctx.lineCap = "round";
+  roadNodes.forEach((node, i) => {
+    const a = P(node.pos.x, node.pos.z);
+    node.neighbors.forEach((ni) => {
+      if (ni <= i) return;
+      const b = P(roadNodes[ni].pos.x, roadNodes[ni].pos.z);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    });
+  });
+
+  const here = getCurrentBuilding();
+  const objective = typeof getCurrentPuzzle === "function" ? getCurrentPuzzle() : null;
+  const nameById = {};
+  locations.forEach((l) => { nameById[l.id] = l.name; });
+
+  // Building footprints.
+  Object.entries(destinationCoords).forEach(([id, c]) => {
+    const p = P(c.x, c.z);
+    const r = detailed ? 10 : 4.5;
+    const isHere = here.id === id;
+    const isObjective = objective && objective.id === id;
+    if (isObjective) {
+      ctx.strokeStyle = "#ff6b6b";
+      ctx.lineWidth = detailed ? 2.5 : 1.5;
+      ctx.beginPath(); ctx.arc(p.x, p.y, r * 2.2, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.fillStyle = isHere ? "#7df2b2" : "#1d314b";
+    ctx.strokeStyle = isHere ? "#ffffff" : "#4a6a8e";
+    ctx.lineWidth = isHere ? 2 : 1;
+    ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+    ctx.strokeRect(p.x - r, p.y - r, r * 2, r * 2);
+    if (detailed) {
+      ctx.fillStyle = isHere ? "#b8f5d4" : "#b8c9dc";
+      ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center";
+      const name = nameById[id] || id;
+      ctx.fillText(name.length > 22 ? name.slice(0, 20) + "…" : name, p.x, p.y + r + 13);
+    }
+  });
+
+  // Main gate marker.
+  const gate = P(118, 205);
+  ctx.fillStyle = "#5fa8ff";
+  ctx.fillRect(gate.x - (detailed ? 7 : 3), gate.y - (detailed ? 7 : 3), detailed ? 14 : 6, detailed ? 14 : 6);
+  if (detailed) {
+    ctx.fillStyle = "#b8d8ff";
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("MAIN GATE", gate.x, gate.y + 20);
+  }
+
+  // Roaming cat (small warm dot).
+  if (catRoot) {
+    const cp = P(catRoot.position.x, catRoot.position.z);
+    ctx.fillStyle = "#ffbe7a";
+    ctx.beginPath(); ctx.arc(cp.x, cp.y, detailed ? 4 : 2, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Player: view cone + heading arrow (north = -Z, yaw 0 faces up).
+  const pp = P(camera.position.x, camera.position.z);
+  ctx.save();
+  ctx.translate(pp.x, pp.y);
+  ctx.rotate(-camera.rotation.y);
+  ctx.fillStyle = "rgba(125,242,178,0.18)";
+  ctx.beginPath();
+  ctx.moveTo(0, 0); ctx.lineTo(-14, -32); ctx.lineTo(14, -32); ctx.closePath();
+  ctx.fill();
+  const s = detailed ? 1.5 : 1;
+  ctx.fillStyle = "#7df2b2";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = detailed ? 1.8 : 1.2;
+  ctx.beginPath();
+  ctx.moveTo(0, -10 * s); ctx.lineTo(6 * s, 7 * s);
+  ctx.lineTo(0, 3 * s); ctx.lineTo(-6 * s, 7 * s);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+
+  // North marker.
+  ctx.fillStyle = "#7df2b2";
+  ctx.font = "bold 12px monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("N", detailed ? 20 : 12, detailed ? 24 : 16);
+}
+
+function updateMinimap(now) {
+  if (now - _lastMinimapTick < 100) return;
+  _lastMinimapTick = now;
+  const canvas = document.getElementById("minimapCanvas");
+  if (!canvas) return;
+  drawCampusMap(canvas, false);
+  const label = formatLocationLabel(getCurrentBuilding());
+  if (label !== lastLocationLabel) {
+    lastLocationLabel = label;
+    const el = document.getElementById("minimapLocation");
+    if (el) el.textContent = label;
+  }
+}
+
+function renderFullCampusMap() {
+  const canvas = document.getElementById("mainmapCanvas");
+  if (!canvas) return;
+  drawCampusMap(canvas, true);
+  const { P } = getMapTransform(canvas.width, canvas.height);
+  Object.entries(HOTSPOT_TARGETS).forEach(([key, target]) => {
+    const el = document.getElementById(key);
+    if (!el) return;
+    const coords = typeof target === "string" ? destinationCoords[target] : { x: target[0], z: target[1] };
+    if (!coords) return;
+    const p = P(coords.x, coords.z);
+    el.style.left = (p.x + 5) + "px";
+    el.style.top = (p.y + 5) + "px";
+  });
+}
+
+function openFullCampusMap() {
+  renderFullCampusMap();
+  document.getElementById("Mainmap").style.display = "block";
+}
 
 //glory be to God!!
 
