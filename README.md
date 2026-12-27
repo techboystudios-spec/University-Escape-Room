@@ -36,8 +36,8 @@ An interactive 3D campus escape-room / virtual tour for the **National Universit
 
 - Interactive guided tour for new users
 - Responsive design for all devices
-- Ambient background music
-- Walking sound effects
+- Procedural 2:00 AM night ambience (night birds, crickets, soft breeze & leaf rustles, subtle cyber drone)
+- Walking sound effects and puzzle SFX, with independent ambience/SFX toggles
 - Loading progress indicators
 - Fallback 2D map for low-end devices
 

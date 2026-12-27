@@ -484,6 +484,7 @@ function stopAmbience() {
     clearInterval(ambienceState.pulseTimer);
     ambienceState.pulseTimer = null;
   }
+  stopNightSoundscape();
   ambienceState.nodes.forEach((node) => {
     try { if (node.stop) node.stop(); } catch (e) {}
     try { if (node.disconnect) node.disconnect(); } catch (e) {}
@@ -491,6 +492,257 @@ function stopAmbience() {
   ambienceState.nodes = [];
   ambienceState.master = null;
   syncAudioToggleUI();
+}
+
+// ---------------------------------------------------------------------------
+// 2:00 AM campus night soundscape (procedural Web Audio, no extra downloads).
+// A soft breeze bed plus intermittent crickets, night-bird calls and leaf
+// rustles. All layers sit under nightSoundState.master so the existing
+// Ambience ON/OFF control silences them together with the cyber drone.
+// ---------------------------------------------------------------------------
+const nightSoundState = { master: null, noiseBuffer: null, timers: [], fadeTimer: null, lastMaster: null };
+
+function nightRand(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function getNightNoiseBuffer(ctx) {
+  if (nightSoundState.noiseBuffer) return nightSoundState.noiseBuffer;
+  const length = Math.floor(ctx.sampleRate * 4);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  // Pink-ish noise (Paul Kellet filter) sounds like real air/leaves, not hiss.
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  for (let i = 0; i < length; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.96900 * b2 + white * 0.1538520;
+    b3 = 0.86650 * b3 + white * 0.3104856;
+    b4 = 0.55000 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.0168980;
+    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+    b6 = white * 0.115926;
+  }
+  nightSoundState.noiseBuffer = buffer;
+  return buffer;
+}
+
+function connectPanned(ctx, node, dest, pan = 0) {
+  if (typeof ctx.createStereoPanner === 'function') {
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime(pan, ctx.currentTime);
+    node.connect(panner);
+    panner.connect(dest);
+  } else {
+    node.connect(dest);
+  }
+}
+
+function nightSchedule(nextFn, minMs, maxMs) {
+  const id = setTimeout(() => {
+    nightSoundState.timers = nightSoundState.timers.filter((t) => t !== id);
+    if (!ambienceState.playing || !ambienceEnabled) return;
+    nextFn();
+    nightSchedule(nextFn, minMs, maxMs);
+  }, nightRand(minMs, maxMs));
+  nightSoundState.timers.push(id);
+}
+
+// Occasional gentle nocturnal bird calls: distant owl hoots, two-note
+// whistles, and soft rapid trills, each panned somewhere across the campus.
+function playNightBird(ctx, dest) {
+  if (gameState.paused || gameState.ended) return;
+  const t = ctx.currentTime + 0.05;
+  const out = ctx.createGain();
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(5200, t);
+  out.connect(lp);
+  connectPanned(ctx, lp, dest, nightRand(-0.85, 0.85));
+
+  const phrase = Math.random();
+  if (phrase < 0.22) {
+    // Distant owl: two soft, low hoots.
+    [[0, 430, 355, 0.38], [0.52, 390, 325, 0.45]].forEach(([delay, f0, f1, dur]) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f0, t + delay);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + delay + dur);
+      g.gain.setValueAtTime(0.0001, t + delay);
+      g.gain.exponentialRampToValueAtTime(0.032, t + delay + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t + delay);
+      osc.stop(t + delay + dur + 0.03);
+    });
+  } else if (phrase < 0.62) {
+    // Two- or three-note night bird whistle with slight vibrato.
+    const notes = Math.random() < 0.5 ? 2 : 3;
+    const base = nightRand(2100, 2900);
+    for (let i = 0; i < notes; i++) {
+      const start = t + i * nightRand(0.16, 0.24);
+      const dur = nightRand(0.09, 0.15);
+      const peak = base * nightRand(1.0, 1.35);
+      const osc = ctx.createOscillator();
+      const vib = ctx.createOscillator();
+      const vibGain = ctx.createGain();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * 0.9, start);
+      osc.frequency.exponentialRampToValueAtTime(peak, start + dur * 0.45);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.82, start + dur);
+      vib.type = 'sine';
+      vib.frequency.setValueAtTime(nightRand(24, 34), start);
+      vibGain.gain.setValueAtTime(35, start);
+      vib.connect(vibGain);
+      vibGain.connect(osc.frequency);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(0.022, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(start);
+      vib.start(start);
+      osc.stop(start + dur + 0.02);
+      vib.stop(start + dur + 0.02);
+    }
+  } else {
+    // Soft rapid trill (small nocturnal songbird).
+    const notes = 4 + Math.floor(Math.random() * 3);
+    const base = nightRand(2800, 3600);
+    for (let i = 0; i < notes; i++) {
+      const start = t + i * 0.075;
+      const dur = 0.055;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base + i * 130, start);
+      osc.frequency.exponentialRampToValueAtTime(base + i * 130 + 260, start + dur * 0.5);
+      osc.frequency.exponentialRampToValueAtTime(base + i * 130 - 90, start + dur);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(0.016, start + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    }
+  }
+}
+
+// Distant cricket chirps: short bursts of amplitude-modulated high tones.
+function playCricketChirp(ctx, dest) {
+  if (gameState.paused || gameState.ended) return;
+  const t = ctx.currentTime + 0.02;
+  const freq = nightRand(3900, 4700);
+  const pulses = 3 + Math.floor(Math.random() * 3);
+  const out = ctx.createGain();
+  out.gain.setValueAtTime(nightRand(0.004, 0.008), t);
+  connectPanned(ctx, out, dest, nightRand(-0.9, 0.9));
+  for (let i = 0; i < pulses; i++) {
+    const start = t + i * 0.055;
+    const dur = 0.028;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(0.85, start + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(start);
+    osc.stop(start + dur + 0.01);
+  }
+}
+
+// Occasional soft breeze through trees/leaves.
+function playNightRustle(ctx, dest) {
+  if (gameState.paused || gameState.ended) return;
+  const t = ctx.currentTime + 0.02;
+  const dur = nightRand(0.6, 1.3);
+  const src = ctx.createBufferSource();
+  src.buffer = getNightNoiseBuffer(ctx);
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(nightRand(700, 1300), t);
+  bp.frequency.linearRampToValueAtTime(nightRand(1400, 2200), t + dur);
+  bp.Q.setValueAtTime(1.2, t);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.012, t + dur * 0.4);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(bp);
+  bp.connect(g);
+  connectPanned(ctx, g, dest, nightRand(-0.8, 0.8));
+  src.start(t, nightRand(0, 2));
+  src.stop(t + dur + 0.02);
+}
+
+function startNightSoundscape(ctx) {
+  if (nightSoundState.fadeTimer) {
+    clearTimeout(nightSoundState.fadeTimer);
+    nightSoundState.fadeTimer = null;
+  }
+  if (nightSoundState.lastMaster) {
+    try { nightSoundState.lastMaster.disconnect(); } catch (e) {}
+    nightSoundState.lastMaster = null;
+  }
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, ctx.currentTime);
+  master.gain.exponentialRampToValueAtTime(0.85, ctx.currentTime + 2.0);
+  master.connect(ctx.destination);
+  nightSoundState.master = master;
+
+  // Continuous night breeze: pink noise shaped by a slowly drifting lowpass.
+  const breeze = ctx.createBufferSource();
+  breeze.buffer = getNightNoiseBuffer(ctx);
+  breeze.loop = true;
+  const breezeFilter = ctx.createBiquadFilter();
+  breezeFilter.type = 'lowpass';
+  breezeFilter.frequency.setValueAtTime(280, ctx.currentTime);
+  breezeFilter.Q.setValueAtTime(0.5, ctx.currentTime);
+  const breezeGain = ctx.createGain();
+  breezeGain.gain.setValueAtTime(0.045, ctx.currentTime);
+  const breezeLfo = ctx.createOscillator();
+  const breezeLfoGain = ctx.createGain();
+  breezeLfo.type = 'sine';
+  breezeLfo.frequency.setValueAtTime(0.055, ctx.currentTime);
+  breezeLfoGain.gain.setValueAtTime(0.02, ctx.currentTime);
+  breezeLfo.connect(breezeLfoGain);
+  breezeLfoGain.connect(breezeGain.gain);
+  breeze.connect(breezeFilter);
+  breezeFilter.connect(breezeGain);
+  breezeGain.connect(master);
+  breeze.start();
+  breezeLfo.start();
+  ambienceState.nodes.push(breeze, breezeFilter, breezeGain, breezeLfo, breezeLfoGain, master);
+
+  nightSchedule(() => playCricketChirp(ctx, master), 650, 1800);
+  nightSchedule(() => playNightBird(ctx, master), 3800, 10500);
+  nightSchedule(() => playNightRustle(ctx, master), 9000, 19000);
+}
+
+function stopNightSoundscape() {
+  nightSoundState.timers.forEach(clearTimeout);
+  nightSoundState.timers = [];
+  const ctx = audioCtx;
+  const master = nightSoundState.master;
+  nightSoundState.master = null;
+  nightSoundState.lastMaster = master;
+  if (!master || !ctx) return;
+  try {
+    master.gain.cancelScheduledValues(ctx.currentTime);
+    master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), ctx.currentTime);
+    master.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
+  } catch (e) {}
+  nightSoundState.fadeTimer = setTimeout(() => {
+    try { master.disconnect(); } catch (e) {}
+    nightSoundState.fadeTimer = null;
+  }, 200);
 }
 
 function startAmbience() {
@@ -563,6 +815,8 @@ function startAmbience() {
   }, 12000);
 
   ambienceState.master = master;
+  // Layer the 2:00 AM night soundscape (breeze, crickets, night birds, rustles).
+  startNightSoundscape(ctx);
   ambienceState.playing = true;
   syncAudioToggleUI();
 }
@@ -1477,10 +1731,10 @@ tour.addStep({
   id: "muteButton",
   text: `<div style="text-align: left; padding-bottom: 40px;">
     <h3 style="margin-bottom: 8px; color: #4CAF50;">Audio Controls</h3>
-    <p>Manage the ambient sound experience:</p>
+    <p>Manage the 2:00 AM night soundscape:</p>
     <ul style="margin-top: 8px; padding-left: 20px;">
-      <li>Toggle background music</li>
-      <li>Control environmental audio</li>
+      <li>Night birds, crickets, breeze &amp; subtle cyber drone</li>
+      <li>Toggle ambience or walking/SFX independently</li>
     </ul>
   </div>`,
   attachTo: { element: "#mute", on: "top" },
