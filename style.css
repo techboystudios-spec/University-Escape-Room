@@ -856,7 +856,7 @@ nav { align-items: center; gap: 12px; }
   border-left: 4px solid var(--nutech-green-2);
   padding: 10px 14px;
   border-radius: 10px;
-  backdrop-filter: blur(4px);
+  /* No backdrop-filter over the WebGL canvas: it forces a per-frame GPU readback. */
   box-shadow: 0 8px 24px rgba(0,0,0,0.35);
   flex-wrap: wrap;
   max-width: calc(100vw - 120px);

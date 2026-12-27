@@ -44,8 +44,6 @@ function registerCollisionMesh(child) {
     collisionMeshSet.add(child);
     collisionObjects.push(child);
   }
-  child.castShadow = true;
-  child.receiveShadow = true;
 }
 
 // Three.js raycasts ignore object.visible, so filter out hidden LOD/interior meshes.
@@ -107,18 +105,22 @@ LM.onLoad = function () {
     });
   }
 };
-const loader = new GLTFLoader(LM);
-
-//problem with draco loader is it requires internet connectivity sometimes
-const dloader = new DRACOLoader();
-dloader.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader.setDecoderConfig({ type: "js" });
-loader.setDRACOLoader(dloader);
-
 const ASSET_BASE = import.meta.env.BASE_URL || "/";
 const assetUrl = (p) => `${ASSET_BASE}${String(p).replace(/^\/+/, "")}`;
+
+// One shared DRACO decoder (local WASM, no external CDN dependency) with a
+// bounded worker pool avoids spawning dozens of decoders during startup.
+const sharedDracoLoader = new DRACOLoader();
+sharedDracoLoader.setDecoderPath(assetUrl("draco/"));
+sharedDracoLoader.setWorkerLimit(2);
+
+const makeModelLoader = (manager) => {
+  const gltfLoader = new GLTFLoader(manager);
+  gltfLoader.setDRACOLoader(sharedDracoLoader);
+  return gltfLoader;
+};
+
+const loader = makeModelLoader(LM);
 
 let buildings = [];
 let planeTrees = [];
@@ -184,13 +186,7 @@ loader.load(
 );
 
 let fb1Inner;
-const loader2 = new GLTFLoader();
-const dloader2 = new DRACOLoader();
-dloader2.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader2.setDecoderConfig({ type: "js" });
-loader2.setDRACOLoader(dloader2);
+const loader2 = makeModelLoader();
 
 loader2.load(
   assetUrl("models/innerFb1.gltf"),
@@ -209,13 +205,7 @@ loader2.load(
   }
 );
 
-const loader3 = new GLTFLoader();
-const dloader3 = new DRACOLoader();
-dloader3.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader3.setDecoderConfig({ type: "js" });
-loader3.setDRACOLoader(dloader3);
+const loader3 = makeModelLoader();
 
 let model1;
 loader3.load(
@@ -243,13 +233,7 @@ loader3.load(
   }
 );
 
-const loader4 = new GLTFLoader();
-const dloader4 = new DRACOLoader();
-dloader4.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader4.setDecoderConfig({ type: "js" });
-loader4.setDRACOLoader(dloader4);
+const loader4 = makeModelLoader();
 
 let model2;
 loader4.load(
@@ -277,13 +261,7 @@ loader4.load(
   }
 );
 
-const loader5 = new GLTFLoader();
-const dloader5 = new DRACOLoader();
-dloader5.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader5.setDecoderConfig({ type: "js" });
-loader5.setDRACOLoader(dloader5);
+const loader5 = makeModelLoader();
 
 let model5;
 loader5.load(
@@ -309,13 +287,7 @@ loader5.load(
   }
 );
 
-const loader6 = new GLTFLoader();
-const dloader6 = new DRACOLoader();
-dloader6.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader6.setDecoderConfig({ type: "js" });
-loader6.setDRACOLoader(dloader6);
+const loader6 = makeModelLoader();
 let model6;
 loader6.load(
   assetUrl("models/thirdLoad.gltf"),
@@ -352,13 +324,7 @@ loader6.load(
   }
 );
 
-const loader7 = new GLTFLoader();
-const dloader7 = new DRACOLoader();
-dloader7.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader7.setDecoderConfig({ type: "js" });
-loader7.setDRACOLoader(dloader7);
+const loader7 = makeModelLoader();
 let model7;
 loader7.load(
   assetUrl("models/fouthLoad.gltf"),
@@ -386,13 +352,7 @@ loader7.load(
   }
 );
 
-const loader8 = new GLTFLoader();
-const dloader8 = new DRACOLoader();
-dloader8.setDecoderPath(
-  "https://www.gstatic.com/draco/versioned/decoders/1.5.7/"
-);
-dloader8.setDecoderConfig({ type: "js" });
-loader8.setDRACOLoader(dloader8);
+const loader8 = makeModelLoader();
 let model8;
 loader8.load(
   assetUrl("models/fifthLoad.gltf"),
@@ -414,28 +374,30 @@ loader8.load(
     console.error(error);
   }
 );
-//for my LOD i cameup with this to improve performance a bit object
-// change based of distance from the camera
+// LOD switching by cached center distance (computing Box3.setFromObject every
+// frame was a major CPU stutter near the back buildings).
+const lodCenterCache = new WeakMap();
+function getModelCenter(model) {
+  let center = lodCenterCache.get(model);
+  if (!center) {
+    center = new THREE.Box3().setFromObject(model).getCenter(new THREE.Vector3());
+    lodCenterCache.set(model, center);
+  }
+  return center;
+}
+
 function myLOD(threshold, highModel, lowModel) {
-  // Set up LOD parameters after model is loaded
-
-  const center = new THREE.Vector3();
-  const box = new THREE.Box3().setFromObject(highModel);
-  box.getCenter(center);
-
-  if (highModel && lowModel && center) {
-    const distance = camera.position.distanceTo(center);
-
-    // Only update visibility when crossing the threshold
-    if (distance < threshold && highModel.visible === false) {
-      highModel.visible = true;
-      lowModel.visible = false;
-      console.log("Switching to detailed model");
-    } else if (distance >= threshold && lowModel.visible === false) {
-      highModel.visible = false;
-      lowModel.visible = true;
-      console.log("Switching to optimized model");
-    }
+  if (!highModel || !lowModel) return;
+  const center = getModelCenter(highModel);
+  const distSq = camera.position.distanceToSquared(center);
+  const thresholdSq = threshold * threshold;
+  // Only update visibility when crossing the threshold (hysteresis avoids flicker).
+  if (distSq < (thresholdSq * 0.92) && !highModel.visible) {
+    highModel.visible = true;
+    lowModel.visible = false;
+  } else if (distSq > (thresholdSq * 1.08) && highModel.visible) {
+    highModel.visible = false;
+    lowModel.visible = true;
   }
 }
 
@@ -444,15 +406,7 @@ scene.fog = new THREE.FogExp2(0x17284c, 0.0013);
 
 const light = new THREE.DirectionalLight(0xbcd2f5, 1.25);
 light.position.set(80, 140, 60);
-light.castShadow = true;
-light.shadow.mapSize.set(1024, 1024);
-light.shadow.camera.left = -350;
-light.shadow.camera.right = 350;
-light.shadow.camera.top = 350;
-light.shadow.camera.bottom = -350;
-light.shadow.camera.near = 1;
-light.shadow.camera.far = 600;
-light.shadow.bias = -0.0005;
+light.castShadow = false; // shadow maps are disabled; avoid shadow bookkeeping
 scene.add(light);
 
 const nightHemiLight = new THREE.HemisphereLight(0x4a6696, 0x1d2a44, 1.0);
@@ -462,18 +416,46 @@ scene.add(nightHemiLight);
 const nightFillLight = new THREE.AmbientLight(0x8fa8cc, 0.3);
 scene.add(nightFillLight);
 
-// Warm emergency/corridor glow at the 5 mission entrances (placed after destinationCoords)
-// Kept to 1 light per entrance to reduce fragment-shader cost on low-end GPUs.
+// Warm emergency glow pooled into 2 point lights positioned at the nearest
+// mission entrances. Keeping the light count constant avoids shader recompiles
+// and cuts per-fragment lighting cost across the whole campus.
+const EMERGENCY_LIGHT_COUNT = 2;
 const emergencyLights = [];
+const emergencyEntries = [];
 function createCampusEmergencyLights() {
   ['build1', 'build2', 'build9', 'build11', 'build15'].forEach((id) => {
     const entry = getEntranceForBuilding(id);
-    if (!entry) return;
-    const lamp = new THREE.PointLight(0xffc07a, 2.2, 38, 1.6);
-    lamp.position.set(entry.x, 4.2, entry.z);
+    if (entry) emergencyEntries.push(entry);
+  });
+  for (let i = 0; i < EMERGENCY_LIGHT_COUNT; i++) {
+    const lamp = new THREE.PointLight(0xffc07a, 0, 46, 1.6);
     scene.add(lamp);
     emergencyLights.push(lamp);
-  });
+  }
+}
+
+let _lastEmergencyLightTick = 0;
+function updateEmergencyLights(now) {
+  if (now - _lastEmergencyLightTick < 250 || emergencyLights.length === 0) return;
+  _lastEmergencyLightTick = now;
+  const ranked = emergencyEntries
+    .map((entry) => ({
+      entry,
+      distSq: (camera.position.x - entry.x) ** 2 + (camera.position.z - entry.z) ** 2,
+    }))
+    .sort((a, b) => a.distSq - b.distSq);
+  for (let i = 0; i < emergencyLights.length; i++) {
+    const lamp = emergencyLights[i];
+    const item = ranked[i];
+    if (!item) {
+      lamp.intensity = 0;
+      continue;
+    }
+    const dist = Math.sqrt(item.distSq);
+    const fade = Math.max(0, 1 - dist / 70);
+    lamp.position.set(item.entry.x, 4.2, item.entry.z);
+    lamp.intensity = 2.6 * fade * fade;
+  }
 }
 
 // Add audio listener
@@ -484,7 +466,7 @@ camera.add(listener);
 const audioLoader = new THREE.AudioLoader();
 const walkSound = new THREE.Audio(listener);
 
-audioLoader.load("/D-soundz/walk.wav", function (buffer) {
+audioLoader.load(assetUrl("D-soundz/walk.wav"), function (buffer) {
   walkSound.setBuffer(buffer);
   walkSound.setLoop(true);
   walkSound.setVolume(0.1);
@@ -1048,30 +1030,101 @@ const keys = {};
 const onKeyDown = (event) => {
   if (isTypingTarget(event.target) || isPuzzleModalOpen() || isTwistOverlayOpen() || isPauseMenuOpen() || gameState.paused) return;
   keys[event.code] = true;
-  walking = true;
 };
 
 const onKeyUp = (event) => {
   if (isTypingTarget(event.target)) return;
   keys[event.code] = false;
-  walking = false;
 };
 
-// Body-radius collision check (center + left/right shoulder rays)
+// Spatial hash grid for collision raycasts. Raycasting the entire model list
+// 3x per movement sub-step was the main cause of frame stutters in dense areas.
 const COLLISION_BODY_RADIUS = 0.45;
+const COLLISION_CELL = 24;
+let collisionGrid = null;
+let collisionGridBuiltFor = -1;
+let collisionQueryId = 0;
+
+function ensureCollisionGrid() {
+  if (collisionGrid && collisionGridBuiltFor === collisionObjects.length) return collisionGrid;
+  scene.updateMatrixWorld(true);
+  const grid = new Map();
+  for (let i = 0; i < collisionObjects.length; i++) {
+    const mesh = collisionObjects[i];
+    const box = new THREE.Box3().setFromObject(mesh);
+    // Flat ground/road meshes at y~0 cannot block eye-height horizontal rays.
+    if (box.isEmpty() || box.max.y < 0.4) continue;
+    const minCx = Math.floor(box.min.x / COLLISION_CELL);
+    const maxCx = Math.floor(box.max.x / COLLISION_CELL);
+    const minCz = Math.floor(box.min.z / COLLISION_CELL);
+    const maxCz = Math.floor(box.max.z / COLLISION_CELL);
+    if ((maxCx - minCx + 1) * (maxCz - minCz + 1) > 144) continue;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const key = cx + "," + cz;
+        let bucket = grid.get(key);
+        if (!bucket) { bucket = []; grid.set(key, bucket); }
+        bucket.push(mesh);
+      }
+    }
+  }
+  collisionGrid = grid;
+  collisionGridBuiltFor = collisionObjects.length;
+  return grid;
+}
+
+function getCollisionCandidates(minX, maxX, minZ, maxZ) {
+  const grid = ensureCollisionGrid();
+  const stamp = ++collisionQueryId;
+  const result = [];
+  const minCx = Math.floor(minX / COLLISION_CELL);
+  const maxCx = Math.floor(maxX / COLLISION_CELL);
+  const minCz = Math.floor(minZ / COLLISION_CELL);
+  const maxCz = Math.floor(maxZ / COLLISION_CELL);
+  for (let cx = minCx; cx <= maxCx; cx++) {
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const bucket = grid.get(cx + "," + cz);
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const mesh = bucket[i];
+        if (mesh._collisionStamp !== stamp) {
+          mesh._collisionStamp = stamp;
+          result.push(mesh);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+const _collisionDir = new THREE.Vector3();
+const _collisionSide = new THREE.Vector3();
+const _collisionOrigins = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+
+// Body-radius collision check (center + left/right shoulder rays)
 const checkCollisions = (direction, step = movementSpeed) => {
-  const dir = direction.clone().normalize();
-  const side = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(COLLISION_BODY_RADIUS);
-  const origins = [
-    camera.position,
-    camera.position.clone().add(side),
-    camera.position.clone().sub(side),
-  ];
+  _collisionDir.copy(direction).normalize();
+  _collisionSide.set(-_collisionDir.z, 0, _collisionDir.x).multiplyScalar(COLLISION_BODY_RADIUS);
+  _collisionOrigins[0].copy(camera.position);
+  _collisionOrigins[1].copy(camera.position).add(_collisionSide);
+  _collisionOrigins[2].copy(camera.position).sub(_collisionSide);
   const maxDist = step + COLLISION_BODY_RADIUS;
-  for (const origin of origins) {
-    raycaster.set(origin, dir);
-    const hit = firstVisibleHit(raycaster.intersectObjects(collisionObjects, true));
-    if (hit && hit.distance < maxDist) return true;
+  const reachX = Math.abs(_collisionDir.x) * maxDist + COLLISION_BODY_RADIUS + 1;
+  const reachZ = Math.abs(_collisionDir.z) * maxDist + COLLISION_BODY_RADIUS + 1;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < 3; i++) {
+    const o = _collisionOrigins[i];
+    if (o.x < minX) minX = o.x;
+    if (o.x > maxX) maxX = o.x;
+    if (o.z < minZ) minZ = o.z;
+    if (o.z > maxZ) maxZ = o.z;
+  }
+  const candidates = getCollisionCandidates(minX - reachX, maxX + reachX, minZ - reachZ, maxZ + reachZ);
+  raycaster.near = 0;
+  raycaster.far = maxDist;
+  for (let i = 0; i < 3; i++) {
+    raycaster.set(_collisionOrigins[i], _collisionDir);
+    if (firstVisibleHit(raycaster.intersectObjects(candidates, false))) return true;
   }
   return false;
 };
@@ -1080,6 +1133,18 @@ const checkCollisions = (direction, step = movementSpeed) => {
 function clickCup(event) {
   // Only interact with 3D world when clicking the WebGL canvas, not HUD/UI buttons
   if (event.target && event.target.id !== 'webgl') return;
+  // Prioritize the active stage terminal so clicking it always opens its puzzle
+  if (gameState.started && !gameState.ended && !isPuzzleModalOpen()) {
+    const current = getCurrentPuzzle();
+    if (current) {
+      updateInteractionPrompt();
+      const activeBlock = getActivePuzzleBlockMesh();
+      if (isTerminalInRange(activeBlock) || interactableBlockKey === current.blockKey) {
+        openPuzzleForBlock(current.blockKey);
+        return;
+      }
+    }
+  }
   const clickRaycaster = new THREE.Raycaster();
   const mouse = new THREE.Vector2();
   isMouseDown = true;
@@ -1132,7 +1197,9 @@ document.getElementById("down").addEventListener("touchend", () => {
 const lerpFactor = 0.5; // Controls smoothness of movement (0 = no smoothing, 1 = instant)
 const targetPosition = new THREE.Vector3();
 
-// Update movement based on keyboard inputs
+// Update movement based on keyboard inputs (reuse scratch vectors to avoid GC churn)
+const _moveDir = new THREE.Vector3();
+const _moveUnit = new THREE.Vector3();
 const updateMovement = () => {
   if (
     (typeof isPuzzleModalOpen === "function" && isPuzzleModalOpen()) ||
@@ -1141,50 +1208,35 @@ const updateMovement = () => {
     gameState.paused ||
     gameState.ended
   ) {
+    walking = false;
     return;
   }
-  const tempDirection = new THREE.Vector3();
+  const forward = !!(keys["ArrowUp"] || keys["KeyW"] || moveForward);
+  const backward = !!(keys["ArrowDown"] || keys["KeyS"] || moveBackward);
+  const left = !!(keys["ArrowLeft"] || keys["KeyA"]);
+  const right = !!(keys["ArrowRight"] || keys["KeyD"]);
+  walking = forward || backward || left || right;
 
-  // Sub-step movement so faster speeds cannot tunnel through thin walls
-  const applyMove = (dir) => {
+  const sin = Math.sin(camera.rotation.y);
+  const cos = Math.cos(camera.rotation.y);
+  // Camera forward is -Z; yaw rotates (x, z) -> (x*cos + z*sin, -x*sin + z*cos)
+  const applyMove = (localX, localZ) => {
+    _moveDir.set(localX * cos + localZ * sin, 0, -localX * sin + localZ * cos);
+    _moveUnit.copy(_moveDir).normalize();
     const steps = Math.max(1, Math.ceil(movementSpeed / 0.55));
     const stepLen = movementSpeed / steps;
-    const unit = dir.clone().normalize();
     for (let i = 0; i < steps; i++) {
-      if (checkCollisions(unit, stepLen)) return;
-      targetPosition.addScaledVector(unit, stepLen);
+      if (checkCollisions(_moveUnit, stepLen)) return;
+      targetPosition.addScaledVector(_moveUnit, stepLen);
     }
   };
 
-  // Store current position as target before calculating new position
   targetPosition.copy(camera.position);
+  if (forward) applyMove(0, -1);
+  if (backward) applyMove(0, 1);
+  if (left) applyMove(-1, 0);
+  if (right) applyMove(1, 0);
 
-  if (keys["ArrowUp"] || keys["KeyW"] || moveForward) {
-    tempDirection
-      .set(0, 0, -1)
-      .applyMatrix4(new THREE.Matrix4().makeRotationY(camera.rotation.y));
-    applyMove(tempDirection);
-  }
-  if (keys["ArrowDown"] || keys["KeyS"] || moveBackward) {
-    tempDirection
-      .set(0, 0, 1)
-      .applyMatrix4(new THREE.Matrix4().makeRotationY(camera.rotation.y));
-    applyMove(tempDirection);
-  }
-  if (keys["ArrowLeft"] || keys["KeyA"]) {
-    tempDirection
-      .set(-1, 0, 0)
-      .applyMatrix4(new THREE.Matrix4().makeRotationY(camera.rotation.y));
-    applyMove(tempDirection);
-  }
-  if (keys["ArrowRight"] || keys["KeyD"]) {
-    tempDirection
-      .set(1, 0, 0)
-      .applyMatrix4(new THREE.Matrix4().makeRotationY(camera.rotation.y));
-    applyMove(tempDirection);
-  }
-
-  // Smoothly move camera towards target position
   camera.position.lerp(targetPosition, lerpFactor);
   if (!isTeleporting) camera.position.y = 1.5; // keep eye height consistent
 };
@@ -1208,79 +1260,99 @@ function hasReachedDestination() {
 const _fb1InnerPos = new THREE.Vector3(-47.17, 0, -63.87);
 let _lastUiTick = 0;
 let _lastBillboardTick = 0;
+let _lastFrameTime = performance.now();
+let _frameAvgMs = 16.7;
+let _lastQualityChange = 0;
+const MAX_PIXEL_RATIO = renderer.getPixelRatio();
+const MIN_PIXEL_RATIO = 0.85;
+
+// Adaptive resolution: smoothly lowers render scale when frames get heavy.
+function updateAdaptiveQuality(now, frameMs) {
+  if (frameMs > 120) return; // ignore tab-switch / loading spikes
+  _frameAvgMs = _frameAvgMs * 0.92 + frameMs * 0.08;
+  if (now - _lastQualityChange < 2000) return;
+  const ratio = renderer.getPixelRatio();
+  if (_frameAvgMs > 30 && ratio > MIN_PIXEL_RATIO) {
+    renderer.setPixelRatio(Math.max(MIN_PIXEL_RATIO, ratio - 0.2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    _frameAvgMs = 20;
+    _lastQualityChange = now;
+  } else if (_frameAvgMs < 17 && ratio < MAX_PIXEL_RATIO) {
+    renderer.setPixelRatio(Math.min(MAX_PIXEL_RATIO, ratio + 0.15));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    _lastQualityChange = now;
+  }
+}
+
 const animate = () => {
   requestAnimationFrame(animate);
   const now = performance.now();
+  updateAdaptiveQuality(now, now - _lastFrameTime);
+  _lastFrameTime = now;
 
-  if (model1 && model2) {
-    myLOD(250, model1, model2);
+  if (model1 && model2) myLOD(250, model1, model2);
+  updateEmergencyLights(now);
+
+  // Keep foliage cards and signs facing the camera (~15fps is enough)
+  if (now - _lastBillboardTick > 66) {
+    if (tree) {
+      tree.quaternion.copy(camera.quaternion);
+      for (let i = 0; i < planeTrees.length; i++) {
+        planeTrees[i].quaternion.copy(camera.quaternion);
+      }
+    }
+    for (let i = 0; i < logoBillboards.length; i++) {
+      logoBillboards[i].lookAt(camera.position);
+    }
+    for (let i = 0; i < universityNameSigns.length; i++) {
+      const s = universityNameSigns[i];
+      if (s.userData.isLogoBillboard) s.lookAt(camera.position);
+    }
+    _lastBillboardTick = now;
   }
 
   if (fb1Model && fb1Inner && (now - _lastUiTick > 200)) {
     fb1Inner.visible = camera.position.distanceToSquared(_fb1InnerPos) < (150 * 150);
   }
 
-  if (tree) {
-    // Keep foliage cards facing the camera, but throttle to reduce CPU cost
-    if (now - _lastBillboardTick > 66) { // ~15fps is enough for billboard facing
-      tree.quaternion.copy(camera.quaternion);
-      for (let i = 0; i < planeTrees.length; i++) {
-        planeTrees[i].quaternion.copy(camera.quaternion);
-      }
-      // Keep NUTECH logo billboards and name signs facing the camera
-      for (let i = 0; i < logoBillboards.length; i++) {
-        logoBillboards[i].lookAt(camera.position);
-      }
-      for (let i = 0; i < universityNameSigns.length; i++) {
-        const s = universityNameSigns[i];
-        if (s.userData.isLogoBillboard) s.lookAt(camera.position);
-      }
-      _lastBillboardTick = now;
-    }
+  // Check if we've reached the destination (road-side entrance)
+  if (hasReachedDestination()) {
+    clearPath();
+    document.getElementById("teleportBtn").style.display = "none";
+    document.getElementById("destination").innerHTML =
+      "Successfully arrived at " + locationName;
 
-    // Check if we've reached the destination (road-side entrance)
-    if (hasReachedDestination()) {
-      clearPath();
-      document.getElementById("teleportBtn").style.display = "none";
-      document.getElementById("destination").innerHTML =
-        "Successfully arrived at " + locationName;
+    t6.fromTo("#guideLine", { opacity: 1 }, { opacity: 0 });
 
-      t6.fromTo("#guideLine", { opacity: 1 }, { opacity: 0 });
-
-      // Reset the current destination
-      currentDestination = null;
-    } else if (currentDestination && camera.position.distanceTo(lastPathCameraPos) > 8) {
-      // Redraw only after the player has moved a meaningful distance
-      drawPathToDestination(currentDestination);
-    }
-    if (walking) {
-      if (walkSound.buffer && !walkSound.isPlaying) {
-        walkSound.play();
-      }
-    } else {
-      if (walkSound.isPlaying) {
-        walkSound.pause();
-      }
-    }
-    updateMovement();
-
-    // Marker animation is cheap; keep smooth. Throttle raycasts/DOM prompt work.
-    if (typeof updateObjectiveMarker === "function") updateObjectiveMarker();
-    if (now - _lastUiTick > 150) {
-      if (typeof updateInteractionPrompt === "function") updateInteractionPrompt();
-
-      // Live HUD hint when player reaches the active objective (PC)
-      if (gameState.started && !gameState.ended && !isPuzzleModalOpen() && !isPauseMenuOpen() && !isTwistOverlayOpen()) {
-        const current = getCurrentPuzzle();
-        if (current && interactableBlockKey === current.blockKey) {
-          setObjective("Objective reached: " + getPuzzleLocationName(current) + ". Press E or click the glowing terminal to open the puzzle.");
-        }
-      }
-      _lastUiTick = now;
-    }
-
-    renderer.render(scene, camera);
+    currentDestination = null;
+  } else if (currentDestination && camera.position.distanceToSquared(lastPathCameraPos) > 16 * 16) {
+    // Redraw only after the player has moved a meaningful distance
+    drawPathToDestination(currentDestination);
   }
+
+  if (walking) {
+    if (walkSound.buffer && !walkSound.isPlaying) walkSound.play();
+  } else if (walkSound.isPlaying) {
+    walkSound.pause();
+  }
+  updateMovement();
+
+  // Marker animation is cheap; throttle raycasts/DOM prompt work.
+  if (typeof updateObjectiveMarker === "function") updateObjectiveMarker();
+  if (now - _lastUiTick > 150) {
+    if (typeof updateInteractionPrompt === "function") updateInteractionPrompt();
+
+    // Live HUD hint when player reaches the active objective (PC)
+    if (gameState.started && !gameState.ended && !isPuzzleModalOpen() && !isPauseMenuOpen() && !isTwistOverlayOpen()) {
+      const current = getCurrentPuzzle();
+      if (current && interactableBlockKey === current.blockKey) {
+        setObjective("Objective reached: " + getPuzzleLocationName(current) + ". Press E or click the glowing terminal to open the puzzle.");
+      }
+    }
+    _lastUiTick = now;
+  }
+
+  renderer.render(scene, camera);
 };
 
 requestAnimationFrame(animate);
@@ -1635,7 +1707,9 @@ const destinationCoords = {
 
 // Road-side approach point for each building: the nearest road node, offset
 // away from the building so the player lands OUTSIDE, facing the entrance.
+const entranceCache = new Map();
 function getEntranceForBuilding(buildingId) {
+  if (entranceCache.has(buildingId)) return entranceCache.get(buildingId);
   const coords = destinationCoords[buildingId];
   if (!coords) return null;
   const center = new THREE.Vector3(coords.x, 0, coords.z);
@@ -1651,7 +1725,9 @@ function getEntranceForBuilding(buildingId) {
   const rotation = face.lengthSq() > 0.001
     ? Math.atan2(-face.x, -face.z)
     : coords.rotation;
-  return { x: pos.x, y: 1.5, z: pos.z, rotation };
+  const result = { x: pos.x, y: 1.5, z: pos.z, rotation };
+  entranceCache.set(buildingId, result);
+  return result;
 }
 
 // =============================
@@ -2065,6 +2141,7 @@ let objectiveLabel = null;
 let terminalBeacon = null;
 let terminalLabel = null;
 let terminalLabelStage = null;
+const generatedTerminals = new Map();
 
 // Canvas-based floating text label for objective / terminal
 function makeLabelSprite(text, color = '#7df2b2') {
@@ -2089,6 +2166,89 @@ function makeLabelSprite(text, color = '#7df2b2') {
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
   sprite.scale.set(16, 4, 1);
   return sprite;
+}
+
+// Stage 1's original "fountainBoardBlock" signboard was purged with the old
+// branding, and the other baked info-block signboards sit on roads away from
+// their buildings. Generate a glowing forensic terminal directly IN FRONT OF
+// each mission building (just outside its facade, facing the road-side
+// approach). No buildings, roads, or map geometry are moved.
+function createStageTerminal(puzzle) {
+  if (generatedTerminals.has(puzzle.blockKey)) return generatedTerminals.get(puzzle.blockKey);
+  const entry = getEntranceForBuilding(puzzle.id);
+  const coords = destinationCoords[puzzle.id];
+  if (!entry || !coords) return null;
+
+  // Road-side entrance -> building center points at the building's front.
+  const dx = coords.x - entry.x;
+  const dz = coords.z - entry.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const ux = dx / len;
+  const uz = dz / len;
+
+  // Stand just off the road, directly in front of the building: 4m from the
+  // entrance toward the building (10m for wide plazas like the Fountain Block).
+  // Terminals never sit on road segments or paths between buildings.
+  const fromEntrance = Math.min(10, Math.max(4, len - 12));
+  const x = entry.x + ux * fromEntrance;
+  const z = entry.z + uz * fromEntrance;
+
+  const group = new THREE.Group();
+  group.name = puzzle.blockKey;
+
+  const pedestal = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 1.6, 0.55),
+    new THREE.MeshStandardMaterial({ color: 0x16273d, metalness: 0.45, roughness: 0.5 })
+  );
+  pedestal.position.y = 0.8;
+
+  const frame = new THREE.Mesh(
+    new THREE.BoxGeometry(1.8, 1.3, 0.2),
+    new THREE.MeshStandardMaterial({ color: 0x0b1624, metalness: 0.35, roughness: 0.4 })
+  );
+  frame.position.y = 2.15;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 320;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#05131f';
+  ctx.fillRect(0, 0, 512, 320);
+  ctx.strokeStyle = '#7df2b2';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 496, 304);
+  ctx.fillStyle = '#7df2b2';
+  ctx.font = 'bold 30px monospace';
+  ctx.fillText('NUTECH SOC // STAGE ' + puzzle.stage, 28, 62);
+  ctx.font = '24px monospace';
+  ctx.fillStyle = '#b8f5d4';
+  ctx.fillText('TERMINAL ONLINE', 28, 125);
+  ctx.fillText('EVIDENCE LOG READY', 28, 165);
+  ctx.fillStyle = '#ffd38a';
+  ctx.font = 'bold 26px monospace';
+  ctx.fillText('> PRESS [E] TO OPEN', 28, 245);
+  const screenTex = new THREE.CanvasTexture(canvas);
+  screenTex.colorSpace = THREE.SRGBColorSpace;
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.56, 1.06),
+    new THREE.MeshBasicMaterial({ map: screenTex, fog: false })
+  );
+  screen.position.set(0, 2.15, 0.11);
+
+  const rim = new THREE.Mesh(
+    new THREE.BoxGeometry(1.92, 1.42, 0.06),
+    new THREE.MeshBasicMaterial({ color: 0x7df2b2, transparent: true, opacity: 0.35, fog: false })
+  );
+  rim.position.set(0, 2.15, -0.02);
+
+  group.add(pedestal, frame, rim, screen);
+  group.position.set(x, 0, z);
+  // Screen plane faces local +Z; aim it back toward the road-side entrance.
+  group.rotation.y = Math.atan2(entry.x - x, entry.z - z);
+  scene.add(group);
+  infoBlocks.push(group);
+  generatedTerminals.set(puzzle.blockKey, group);
+  return group;
 }
 
 function ensureObjectiveMarker() {
@@ -2174,10 +2334,19 @@ function clearObjectiveMarker() {
   if (terminalBeacon) terminalBeacon.visible = false;
   if (terminalLabel) terminalLabel.visible = false;
 }
+let activeMarkerStage = null;
+const _terminalAnchor = new THREE.Vector3();
 function updateObjectiveMarker() {
   const current = getCurrentPuzzle();
-  if (!gameState.started || gameState.ended || !current) { clearObjectiveMarker(); return; }
-  setObjectiveMarkerForPuzzle(current);
+  if (!gameState.started || gameState.ended || !current) {
+    clearObjectiveMarker();
+    activeMarkerStage = null;
+    return;
+  }
+  if (activeMarkerStage !== current.stage || !objectiveMarker) {
+    setObjectiveMarkerForPuzzle(current);
+    activeMarkerStage = current.stage;
+  }
   const t = performance.now() * 0.003;
   if (objectiveMarker && objectiveMarker.visible) {
     objectiveMarker.material.opacity = 0.18 + (Math.sin(t) + 1) * 0.08;
@@ -2205,8 +2374,14 @@ function updateObjectiveMarker() {
   if (terminalBeacon) {
     if (blockObj) {
       const bounds = getBlockBounds(blockObj);
-      const anchor = bounds.isEmpty() ? getWorldPosition(blockObj) : bounds.getCenter(new THREE.Vector3());
-      anchor.y = bounds.isEmpty() ? anchor.y + 2 : Math.max(bounds.max.y + 1.5, anchor.y + 2);
+      const anchor = _terminalAnchor;
+      if (bounds.isEmpty()) {
+        blockObj.getWorldPosition(anchor);
+        anchor.y += 2;
+      } else {
+        bounds.getCenter(anchor);
+        anchor.y = Math.max(bounds.max.y + 1.5, anchor.y + 2);
+      }
       terminalBeacon.position.copy(anchor);
       terminalBeacon.visible = true;
       const halo = terminalBeacon.getObjectByName('terminalHalo');
@@ -2244,10 +2419,17 @@ function getActivePuzzleBlockMesh() {
   if (!current || !gameState.started || gameState.ended) return null;
   if (activeBlockCacheKey !== current.blockKey) {
     activeBlockCacheObjs = [];
-    scene.traverse((obj) => {
-      if (obj.name === current.blockKey) activeBlockCacheObjs.push(obj);
-    });
-    if (activeBlockCacheObjs.length > 0) activeBlockCacheKey = current.blockKey;
+    // All five stages use their front-of-building terminal (the baked signboard
+    // meshes sit on roads, away from the buildings they describe).
+    const generated = createStageTerminal(current);
+    if (generated) {
+      activeBlockCacheObjs.push(generated);
+    } else {
+      scene.traverse((obj) => {
+        if (obj.name === current.blockKey) activeBlockCacheObjs.push(obj);
+      });
+    }
+    activeBlockCacheKey = current.blockKey;
   }
   return activeBlockCacheObjs.find(isVisibleInScene) || activeBlockCacheObjs[0] || null;
 }
@@ -2283,8 +2465,14 @@ function isTerminalInRange(blockObj) {
   const ray = new THREE.Raycaster(camera.position, dir, 0.1, len + 2);
   const hit = firstVisibleHit(ray.intersectObjects([blockObj], true));
   if (!hit) return false;
-  // Ensure no other building/object is closer along the sight line.
-  const occluder = firstVisibleHit(ray.intersectObjects(collisionObjects, true));
+  // Ensure no other building/object is closer along the sight line (spatial grid query).
+  const candidates = getCollisionCandidates(
+    Math.min(camera.position.x, closest.x) - 2,
+    Math.max(camera.position.x, closest.x) + 2,
+    Math.min(camera.position.z, closest.z) - 2,
+    Math.max(camera.position.z, closest.z) + 2
+  );
+  const occluder = firstVisibleHit(ray.intersectObjects(candidates, false));
   if (occluder && occluder.distance < hit.distance - 0.6) {
     let o = occluder.object;
     while (o) {
@@ -2324,10 +2512,11 @@ function updateInteractionPrompt() {
 
   const blockObj = getActivePuzzleBlockMesh();
   let canInteract = isTerminalInRange(blockObj);
-  if (!canInteract && !blockObj) {
-    // Fallback when the model block isn't loaded: use the road-side entrance point.
-    const entry = entryQuick;
-    if (entry) canInteract = camera.position.distanceTo(new THREE.Vector3(entry.x, 1.5, entry.z)) <= 12;
+  if (!canInteract && entryQuick) {
+    // Fallback when the player is at the road-side entrance.
+    const dx = camera.position.x - entryQuick.x;
+    const dz = camera.position.z - entryQuick.z;
+    canInteract = (dx * dx + dz * dz) <= (12 * 12);
   }
 
   if (canInteract) {
@@ -2350,6 +2539,14 @@ function tryInteract() {
   const current = getCurrentPuzzle();
   if (!current) return false;
 
+  // Active stage terminal takes priority over generic building info blocks.
+  updateInteractionPrompt();
+  const blockObj = getActivePuzzleBlockMesh();
+  if (isTerminalInRange(blockObj) || interactableBlockKey === current.blockKey) {
+    openPuzzleForBlock(current.blockKey);
+    return true;
+  }
+
   const centerRay = new THREE.Raycaster();
   centerRay.setFromCamera(new THREE.Vector2(0, 0), camera);
   const hits = centerRay.intersectObjects(infoBlocks, true);
@@ -2361,8 +2558,6 @@ function tryInteract() {
       return true;
     }
   }
-  const blockObj = getActivePuzzleBlockMesh();
-  if (isTerminalInRange(blockObj)) { openPuzzleForBlock(current.blockKey); return true; }
   return false;
 }
 
@@ -3365,7 +3560,14 @@ function clearPath() {
   }
   pathArrows.forEach((arrow) => {
     scene.remove(arrow);
-    if (arrow.dispose) arrow.dispose();
+    if (arrow.line) {
+      arrow.line.geometry?.dispose();
+      arrow.line.material?.dispose();
+    }
+    if (arrow.cone) {
+      arrow.cone.geometry?.dispose();
+      arrow.cone.material?.dispose();
+    }
   });
   pathArrows = [];
   lastPathCameraPos.set(Infinity, Infinity, Infinity);
