@@ -1742,12 +1742,15 @@ function updateAdaptiveQuality(now, frameMs) {
 const animate = () => {
   requestAnimationFrame(animate);
   const now = performance.now();
-  updateAdaptiveQuality(now, now - _lastFrameTime);
+  const frameMs = now - _lastFrameTime;
+  updateAdaptiveQuality(now, frameMs);
+  const dt = Math.min(0.05, Math.max(0, frameMs / 1000));
   _lastFrameTime = now;
 
   if (model1 && model2) myLOD(250, model1, model2);
   updateEmergencyLights(now);
   updateGateGuard(now);
+  updateCampusCat(now, dt);
 
   // Keep foliage cards and signs facing the camera (~15fps is enough)
   if (now - _lastBillboardTick > 66) {
@@ -4043,6 +4046,312 @@ function findNearestNode(position) {
 }
 
 createCampusEmergencyLights();
+
+// ===========================================================================
+// Roaming campus cat: procedural tabby with fur grain/stripes, articulated
+// legs, a flowing ringed tail, a smooth bounding gallop, resting/sitting
+// poses, and road-graph roaming so it explores the whole campus naturally.
+// ===========================================================================
+let catRoot = null, catBodyPivot = null, catFrontBody = null, catRearBody = null;
+let catHead = null, catShadow = null;
+const catLegs = [];
+const catTail = [];
+const catRoam = {
+  path: [], targetSpeed: 5.2, speed: 0, yaw: 0, gait: 0,
+  runBlend: 1, mode: 'run', idleUntil: 0,
+};
+
+function makeCatFurTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#a3927c';
+  ctx.fillRect(0, 0, 256, 256);
+  // Fine directional fur strokes.
+  for (let i = 0; i < 2400; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    ctx.strokeStyle = Math.random() > 0.5
+      ? `rgba(228,212,188,${(0.04 + Math.random() * 0.09).toFixed(3)})`
+      : `rgba(58,47,38,${(0.04 + Math.random() * 0.10).toFixed(3)})`;
+    ctx.lineWidth = 0.7 + Math.random() * 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (Math.random() - 0.5) * 3, y + 4 + Math.random() * 9);
+    ctx.stroke();
+  }
+  // Mackerel tabby stripes.
+  ctx.lineCap = 'round';
+  for (let s = 0; s < 8; s++) {
+    const x = 12 + s * 32 + (Math.random() - 0.5) * 8;
+    ctx.strokeStyle = `rgba(58,46,36,${(0.42 + Math.random() * 0.20).toFixed(3)})`;
+    ctx.lineWidth = 6 + Math.random() * 5;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.bezierCurveTo(x - 10, 85, x + 12, 170, x - 4, 256);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeCatShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+  g.addColorStop(0, 'rgba(0,0,0,0.55)');
+  g.addColorStop(0.55, 'rgba(0,0,0,0.22)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function pickCatDestination() {
+  const start = findNearestNode(catRoot.position);
+  let end = Math.floor(Math.random() * roadNodes.length);
+  if (end === start) end = (end + 1) % roadNodes.length;
+  const route = astar(roadNodes, start, end) || [start, end];
+  // Slight roadside jitter keeps the cat off the exact path centerline.
+  catRoam.path = route.slice(1).map((idx, i) => {
+    const p = roadNodes[idx].pos;
+    const jitter = i === route.length - 1 ? 0.4 : 1.1;
+    return new THREE.Vector3(
+      p.x + (Math.random() - 0.5) * 2 * jitter,
+      0,
+      p.z + (Math.random() - 0.5) * 2 * jitter
+    );
+  });
+  catRoam.targetSpeed = 4.2 + Math.random() * 2.1;
+  catRoam.mode = 'run';
+}
+
+function createCampusCat() {
+  const furTex = makeCatFurTexture();
+  const fur = new THREE.MeshStandardMaterial({
+    map: furTex, bumpMap: furTex, bumpScale: 0.012, roughness: 0.92,
+  });
+  const cream = new THREE.MeshStandardMaterial({ color: 0xe6d7c1, roughness: 0.92 });
+  const darkFur = new THREE.MeshStandardMaterial({ color: 0x4a3c31, roughness: 0.9 });
+  const pink = new THREE.MeshStandardMaterial({ color: 0xd98e92, roughness: 0.65 });
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0x9cc84e, emissive: 0x354d18, emissiveIntensity: 0.45, roughness: 0.12,
+  });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: 0x0c1008 });
+  const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const whiskerMat = new THREE.LineBasicMaterial({ color: 0xe9e3d6, transparent: true, opacity: 0.75 });
+
+  const ellipsoid = (rx, ry, rz, mat, x, y, z, parent) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), mat);
+    m.scale.set(rx, ry, rz);
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  };
+
+  catRoot = new THREE.Group();
+  const startPos = roadNodes[0].pos; // main-gate road
+  catRoot.position.set(startPos.x + 3, 0, startPos.z - 2);
+  catRoam.yaw = Math.PI * 0.75;
+  catRoot.rotation.y = catRoam.yaw;
+  scene.add(catRoot);
+
+  catShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.95, 0.72),
+    new THREE.MeshBasicMaterial({ map: makeCatShadowTexture(), transparent: true, opacity: 0.5, depthWrite: false })
+  );
+  catShadow.rotation.x = -Math.PI / 2;
+  catShadow.position.y = 0.015;
+  catRoot.add(catShadow);
+
+  catBodyPivot = new THREE.Group();
+  catBodyPivot.position.y = 0.40;
+  catRoot.add(catBodyPivot);
+
+  // Continuous torso with separate flexing front/rear halves for spine motion.
+  ellipsoid(0.13, 0.13, 0.27, fur, 0, 0, 0, catBodyPivot);
+  catRearBody = new THREE.Group();
+  catRearBody.position.z = -0.17;
+  catBodyPivot.add(catRearBody);
+  ellipsoid(0.14, 0.14, 0.22, fur, 0, 0, 0, catRearBody);
+  ellipsoid(0.10, 0.085, 0.17, cream, 0, -0.09, -0.02, catRearBody);
+
+  catFrontBody = new THREE.Group();
+  catFrontBody.position.z = 0.16;
+  catBodyPivot.add(catFrontBody);
+  ellipsoid(0.135, 0.14, 0.23, fur, 0, 0, 0, catFrontBody);
+  ellipsoid(0.095, 0.095, 0.16, cream, 0, -0.075, 0.09, catFrontBody);
+
+  // Neck, head, muzzle, eyes, ears and whiskers.
+  const neck = new THREE.Group();
+  neck.position.set(0, 0.11, 0.21);
+  catFrontBody.add(neck);
+  ellipsoid(0.085, 0.085, 0.10, fur, 0, 0, 0, neck);
+  catHead = new THREE.Group();
+  catHead.position.set(0, 0.07, 0.10);
+  neck.add(catHead);
+  ellipsoid(0.115, 0.105, 0.115, fur, 0, 0, 0, catHead);
+  ellipsoid(0.058, 0.045, 0.055, cream, 0, -0.035, 0.095, catHead);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.022, 3), pink);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.set(0, -0.025, 0.15);
+  catHead.add(nose);
+
+  for (const sx of [-1, 1]) {
+    ellipsoid(0.028, 0.026, 0.014, eyeMat, sx * 0.052, 0.018, 0.098, catHead);
+    ellipsoid(0.008, 0.021, 0.008, pupilMat, sx * 0.052, 0.018, 0.110, catHead);
+    ellipsoid(0.006, 0.006, 0.004, shineMat, sx * 0.052 - 0.006, 0.026, 0.113, catHead);
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.105, 4), fur);
+    ear.position.set(sx * 0.075, 0.125, -0.01);
+    ear.rotation.set(0, Math.PI / 4, -sx * 0.18);
+    catHead.add(ear);
+    const inner = new THREE.Mesh(new THREE.ConeGeometry(0.030, 0.068, 4), pink);
+    inner.position.set(sx * 0.075, 0.12, 0.018);
+    inner.rotation.set(0, Math.PI / 4, -sx * 0.18);
+    catHead.add(inner);
+  }
+  const wpts = [];
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const y = -0.028 + i * 0.018;
+      wpts.push(sx * 0.045, y, 0.125, sx * 0.17, y + (i - 1) * 0.02, 0.10);
+    }
+  }
+  const wgeo = new THREE.BufferGeometry();
+  wgeo.setAttribute('position', new THREE.Float32BufferAttribute(wpts, 3));
+  catHead.add(new THREE.LineSegments(wgeo, whiskerMat));
+
+  // Four articulated legs (shoulder/hip + knee/hock + paw).
+  const makeLeg = (parent, x, z, isFront, phase) => {
+    const hip = new THREE.Group();
+    hip.position.set(x, -0.06, z);
+    parent.add(hip);
+    const upper = new THREE.Mesh(
+      new THREE.CylinderGeometry(isFront ? 0.042 : 0.055, 0.036, 0.19, 8), fur);
+    upper.position.y = -0.095;
+    hip.add(upper);
+    const knee = new THREE.Group();
+    knee.position.y = -0.185;
+    hip.add(knee);
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.025, 0.16, 8), fur);
+    lower.position.y = -0.08;
+    knee.add(lower);
+    ellipsoid(0.042, 0.026, 0.055, cream, 0, -0.165, 0.025, knee);
+    catLegs.push({ hip, knee, isFront, phase });
+  };
+  makeLeg(catFrontBody, -0.095, 0.14, true, 0.00);
+  makeLeg(catFrontBody,  0.095, 0.14, true, 0.16);
+  makeLeg(catRearBody,  -0.10, -0.13, false, 0.52);
+  makeLeg(catRearBody,   0.10, -0.13, false, 0.68);
+
+  // Seven-segment ringed tail for a smooth, flowing counterbalance.
+  let tailParent = catRearBody;
+  for (let i = 0; i < 7; i++) {
+    const seg = new THREE.Group();
+    seg.position.set(0, i === 0 ? 0.05 : 0, i === 0 ? -0.22 : -0.075);
+    tailParent.add(seg);
+    const r = 0.036 - i * 0.0035;
+    const mesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(r, r * 0.92, 0.08, 7),
+      i % 2 === 0 ? fur : darkFur
+    );
+    mesh.rotation.x = Math.PI / 2;
+    mesh.position.z = -0.04;
+    seg.add(mesh);
+    catTail.push(seg);
+    tailParent = seg;
+  }
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), darkFur);
+  tip.position.z = -0.08;
+  tailParent.add(tip);
+
+  pickCatDestination();
+}
+
+function updateCampusCat(now, dt) {
+  if (!catRoot || dt <= 0) return;
+  const r = catRoam;
+  const target = r.path[0];
+
+  if (r.mode === 'idle') {
+    catRoot.rotation.z *= Math.max(0, 1 - dt * 5);
+    r.speed *= Math.max(0, 1 - dt * 6);
+    if (now >= r.idleUntil) pickCatDestination();
+  } else if (target) {
+    const dx = target.x - catRoot.position.x;
+    const dz = target.z - catRoot.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 1.4) {
+      r.path.shift();
+      if (r.path.length === 0) {
+        r.mode = 'idle';
+        r.idleUntil = now + 1200 + Math.random() * 2400;
+      } else if (Math.random() < 0.07) {
+        // Short mid-route pause to look around / sniff.
+        r.mode = 'idle';
+        r.idleUntil = now + 500 + Math.random() * 700;
+      }
+    } else {
+      const desiredYaw = Math.atan2(dx, dz);
+      const yawDiff = Math.atan2(Math.sin(desiredYaw - r.yaw), Math.cos(desiredYaw - r.yaw));
+      r.yaw += yawDiff * Math.min(1, dt * 7.5);
+      catRoot.rotation.y = r.yaw;
+      catRoot.rotation.z = THREE.MathUtils.clamp(-yawDiff * 1.4, -0.22, 0.22);
+
+      const turnFactor = Math.max(0.55, 1 - Math.abs(yawDiff) * 0.65);
+      r.speed += (r.targetSpeed * turnFactor - r.speed) * Math.min(1, dt * 3.2);
+      const step = Math.min(dist, r.speed * dt);
+      catRoot.position.x += (dx / dist) * step;
+      catRoot.position.z += (dz / dist) * step;
+      // Follow the slight road dip so paws and contact shadow stay grounded.
+      const groundY = roadNodes[findNearestNode(catRoot.position)].pos.y;
+      catRoot.position.y += (groundY - catRoot.position.y) * Math.min(1, dt * 5);
+      r.gait = (r.gait + dt * (1.8 + r.speed * 0.75)) % 1;
+    }
+  }
+
+  // Smoothly blend between bounding gallop and a relaxed sitting pose.
+  const wantBlend = r.mode === 'run' && r.speed > 0.4 ? 1 : 0;
+  r.runBlend += (wantBlend - r.runBlend) * Math.min(1, dt * 4.5);
+  const b = r.runBlend;
+  const g = r.gait * Math.PI * 2;
+
+  const bob = Math.abs(Math.sin(g)) * 0.055 * b + Math.sin(now * 0.0022) * 0.005 * (1 - b);
+  catBodyPivot.position.y = 0.36 + 0.04 * b + bob;
+  const arch = Math.sin(g) * 0.10 * b;
+  catBodyPivot.rotation.x = arch - (1 - b) * 0.30;
+  catFrontBody.rotation.x = -arch * 0.45;
+  catRearBody.rotation.x = arch * 0.35;
+
+  catHead.rotation.x = -arch * 0.65 + (1 - b) * 0.05;
+  catHead.rotation.y = (1 - b) * Math.sin(now * 0.0011) * 0.35;
+  catHead.rotation.z = (1 - b) * Math.sin(now * 0.0008) * 0.08;
+
+  for (const leg of catLegs) {
+    const s = Math.sin(((r.gait + leg.phase) % 1) * Math.PI * 2);
+    const runHip = 0.68 * s;
+    const runKnee = 0.08 + 0.95 * Math.max(0, -s);
+    const sitHip = leg.isFront ? 0.04 : -0.85;
+    const sitKnee = leg.isFront ? 0.06 : 1.45;
+    leg.hip.rotation.x = sitHip + (runHip - sitHip) * b;
+    leg.knee.rotation.x = sitKnee + (runKnee - sitKnee) * b;
+  }
+
+  catTail.forEach((seg, i) => {
+    const wave = Math.sin(now * 0.0045 - i * 0.55 + r.gait * Math.PI * 2 * 0.5);
+    const baseLift = i === 0 ? 0.35 + 0.35 * b : 0.06 * b;
+    seg.rotation.x = baseLift + wave * (0.05 + 0.09 * b);
+    seg.rotation.y = Math.sin(now * 0.0026 - i * 0.45) * (0.10 + 0.06 * (1 - b));
+  });
+
+  catShadow.material.opacity = Math.max(0.18, 0.52 - bob * 2.2);
+  catShadow.scale.setScalar(1 + bob * 0.8);
+}
+
+createCampusCat();
 
 function drawPathToDestination(destinationId) {
   clearPath();
