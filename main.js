@@ -1016,6 +1016,207 @@ const universityNameSigns = [
   addUniversityNameSign({ x: 10, y: 8.5, z: -10 }, 14, 4.5, null),    // Central campus
 ];
 
+// ===========================================================================
+// Main-gate security checkpoint: a dozing guard slumped on a chair with a
+// warm lantern burning beside him. Procedural low-poly geometry (no extra
+// asset downloads, no shadow maps) so it fits the night performance budget.
+// ===========================================================================
+let gateGuardUpper = null;
+let gateGuardHead = null;
+let gateGuardZzz = null;
+let gateLampLight = null;
+let gateLampHalo = null;
+
+function createGateGuard() {
+  const metal = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.72, metalness: 0.35 });
+  const uniform = new THREE.MeshStandardMaterial({ color: 0x1b3050, roughness: 0.85 });
+  const uniformDark = new THREE.MeshStandardMaterial({ color: 0x142338, roughness: 0.85 });
+  const hiVis = new THREE.MeshStandardMaterial({
+    color: 0xa9e463, emissive: 0x3c6b22, emissiveIntensity: 0.35, roughness: 0.6,
+  });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xc99b74, roughness: 0.85 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x15191f, roughness: 0.9 });
+  const badgeMat = new THREE.MeshStandardMaterial({ color: 0xd8c07a, roughness: 0.4, metalness: 0.6 });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x261a12 });
+
+  const box = (w, h, d, mat, x, y, z, parent) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  };
+
+  // Guard + chair sit just off the entrance road beside the gate sign.
+  const guardGroup = new THREE.Group();
+  guardGroup.position.set(119.0, 0, 207.5);
+  guardGroup.rotation.y = 1.05; // face the incoming road / player spawn
+  scene.add(guardGroup);
+
+  // --- Chair (facing local +Z) ---
+  const chair = new THREE.Group();
+  guardGroup.add(chair);
+  for (const lx of [-0.28, 0.28]) {
+    for (const lz of [-0.27, 0.27]) {
+      box(0.07, 0.52, 0.07, metal, lx, 0.26, lz, chair);
+    }
+  }
+  const seat = box(0.66, 0.08, 0.62, metal, 0, 0.54, 0, chair);
+  const chairBack = box(0.66, 0.84, 0.08, metal, 0, 0.98, -0.29, chair);
+  chairBack.rotation.x = -0.08;
+  for (const ax of [-0.32, 0.32]) {
+    box(0.07, 0.06, 0.54, metal, ax, 0.80, 0.01, chair);
+    box(0.05, 0.24, 0.05, metal, ax, 0.67, -0.22, chair);
+    box(0.05, 0.24, 0.05, metal, ax, 0.67, 0.23, chair);
+  }
+
+  // --- Seated guard: legs resting forward, boots on ground ---
+  const legMat = uniformDark;
+  for (const lx of [-0.13, 0.13]) {
+    box(0.17, 0.17, 0.50, legMat, lx, 0.66, 0.26, guardGroup);
+    box(0.14, 0.48, 0.14, legMat, lx, 0.38, 0.48, guardGroup);
+    box(0.17, 0.12, 0.28, bootMat, lx, 0.06, 0.54, guardGroup);
+  }
+  box(0.46, 0.16, 0.42, uniform, 0, 0.65, 0.01, guardGroup); // hips
+
+  // Upper body slumps forward and slightly sideways while asleep.
+  gateGuardUpper = new THREE.Group();
+  gateGuardUpper.position.set(0, 0.72, 0);
+  gateGuardUpper.rotation.set(0.22, -0.08, -0.10);
+  guardGroup.add(gateGuardUpper);
+
+  const torso = box(0.46, 0.60, 0.27, uniform, 0, 0.31, -0.02, gateGuardUpper);
+  registerCollisionMesh(torso);
+  box(0.48, 0.055, 0.29, hiVis, 0, 0.20, -0.02, gateGuardUpper);
+  box(0.48, 0.055, 0.29, hiVis, 0, 0.40, -0.02, gateGuardUpper);
+  box(0.09, 0.11, 0.02, badgeMat, 0.12, 0.43, 0.13, gateGuardUpper);
+
+  // Arms draped over the chair armrests / lap.
+  for (const ax of [-0.29, 0.29]) {
+    box(0.13, 0.34, 0.14, uniform, ax, 0.36, 0.02, gateGuardUpper).rotation.x = 0.25;
+    box(0.12, 0.12, 0.36, uniform, ax, 0.18, 0.21, gateGuardUpper).rotation.x = -0.15;
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), skin);
+    hand.position.set(ax, 0.15, 0.39);
+    gateGuardUpper.add(hand);
+  }
+
+  // Head tilted back and to the side, cap slightly askew, eyes closed.
+  gateGuardHead = new THREE.Group();
+  gateGuardHead.position.set(0, 0.70, 0.03);
+  gateGuardHead.rotation.set(-0.28, 0.12, 0.42);
+  gateGuardUpper.add(gateGuardHead);
+  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.165, 12, 10), skin);
+  gateGuardHead.add(headMesh);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.18, 0.10, 12), uniformDark);
+  cap.position.y = 0.13;
+  cap.rotation.z = 0.08;
+  gateGuardHead.add(cap);
+  box(0.28, 0.025, 0.17, uniformDark, 0, 0.085, 0.14, gateGuardHead); // cap brim
+  box(0.05, 0.05, 0.015, badgeMat, 0, 0.14, 0.17, gateGuardHead);     // cap badge
+  box(0.05, 0.012, 0.012, eyeMat, -0.055, 0.01, 0.158, gateGuardHead); // closed eyes
+  box(0.05, 0.012, 0.012, eyeMat, 0.055, 0.01, 0.158, gateGuardHead);
+
+  // Floating "Zzz" sleep cue above the guard.
+  const zzzCanvas = document.createElement("canvas");
+  zzzCanvas.width = 160;
+  zzzCanvas.height = 120;
+  const zctx = zzzCanvas.getContext("2d");
+  zctx.clearRect(0, 0, 160, 120);
+  zctx.fillStyle = "#b8f5d4";
+  zctx.shadowColor = "#7df2b2";
+  zctx.shadowBlur = 10;
+  zctx.font = "bold 54px monospace";
+  zctx.fillText("Z", 18, 70);
+  zctx.font = "bold 38px monospace";
+  zctx.fillText("z", 76, 48);
+  zctx.font = "bold 26px monospace";
+  zctx.fillText("z", 112, 28);
+  const zzzTex = new THREE.CanvasTexture(zzzCanvas);
+  zzzTex.colorSpace = THREE.SRGBColorSpace;
+  gateGuardZzz = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: zzzTex, transparent: true, opacity: 0.85, depthWrite: false,
+  }));
+  gateGuardZzz.scale.set(1.25, 0.95, 1);
+  gateGuardZzz.position.set(0.38, 2.0, 0.05);
+  guardGroup.add(gateGuardZzz);
+
+  // --- Lit gate lantern beside him ---
+  const lampGroup = new THREE.Group();
+  lampGroup.position.set(121.2, 0, 205.0);
+  scene.add(lampGroup);
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.27, 0.16, 10), metal);
+  base.position.y = 0.08;
+  lampGroup.add(base);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 3.1, 8), metal);
+  post.position.y = 1.63;
+  lampGroup.add(post);
+  registerCollisionMesh(post);
+
+  const capPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.20, 0.08, 8), metal);
+  capPlate.position.y = 3.22;
+  lampGroup.add(capPlate);
+  const glass = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.16, 0.42, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0xffe2ad, emissive: 0xffb45c, emissiveIntensity: 2.4, roughness: 0.35,
+    })
+  );
+  glass.position.y = 3.46;
+  lampGroup.add(glass);
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4;
+    box(0.025, 0.44, 0.025, metal, Math.cos(a) * 0.15, 3.46, Math.sin(a) * 0.15, lampGroup);
+  }
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.22, 8), metal);
+  roof.position.y = 3.78;
+  lampGroup.add(roof);
+
+  // Warm additive halo so the lamp clearly reads as "on" from a distance.
+  const glowCanvas = document.createElement("canvas");
+  glowCanvas.width = glowCanvas.height = 128;
+  const gctx = glowCanvas.getContext("2d");
+  const grad = gctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  grad.addColorStop(0, "rgba(255,226,165,0.95)");
+  grad.addColorStop(0.28, "rgba(255,180,92,0.42)");
+  grad.addColorStop(1, "rgba(255,150,60,0)");
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, 128, 128);
+  const glowTex = new THREE.CanvasTexture(glowCanvas);
+  glowTex.colorSpace = THREE.SRGBColorSpace;
+  gateLampHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color: 0xffc27a, transparent: true, opacity: 0.78,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  gateLampHalo.position.y = 3.46;
+  gateLampHalo.scale.set(3.2, 3.2, 1);
+  lampGroup.add(gateLampHalo);
+
+  gateLampLight = new THREE.PointLight(0xffb86b, 3.2, 24, 1.8);
+  gateLampLight.position.y = 3.4;
+  lampGroup.add(gateLampLight);
+}
+
+function updateGateGuard(now) {
+  if (!gateGuardUpper) return;
+  // Slow breathing + slight head nod.
+  const breath = Math.sin(now * 0.0016);
+  gateGuardUpper.rotation.x = 0.22 + breath * 0.018;
+  gateGuardUpper.position.y = 0.72 + breath * 0.008;
+  gateGuardHead.rotation.z = 0.42 + Math.sin(now * 0.0009) * 0.035;
+  if (gateGuardZzz) {
+    gateGuardZzz.position.y = 2.0 + Math.sin(now * 0.0014) * 0.12;
+    gateGuardZzz.material.opacity = 0.65 + (Math.sin(now * 0.0014) + 1) * 0.14;
+  }
+  // Gentle warm lantern flicker.
+  if (gateLampLight) {
+    gateLampLight.intensity = 3.2 + Math.sin(now * 0.0031) * 0.14 + Math.sin(now * 0.0117) * 0.05;
+  }
+  if (gateLampHalo) {
+    gateLampHalo.material.opacity = 0.76 + Math.sin(now * 0.0031) * 0.05;
+  }
+}
+
+createGateGuard();
 
 // Hide baked-in branding from remote GLTF models (old university logos/names/signboards).
 // The models are third-party hosted assets, so we sanitize them at load time.
@@ -1546,6 +1747,7 @@ const animate = () => {
 
   if (model1 && model2) myLOD(250, model1, model2);
   updateEmergencyLights(now);
+  updateGateGuard(now);
 
   // Keep foliage cards and signs facing the camera (~15fps is enough)
   if (now - _lastBillboardTick > 66) {
