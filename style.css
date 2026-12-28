@@ -765,6 +765,27 @@ footer {
   transition: background-color 0.3s;
   font-weight: bold;
 }
+#fallbackErrorInnerDiv h2 {
+  color: #173a2c;
+  font-size: 1.5rem;
+  padding-bottom: 8px;
+}
+#fallbackErrorInnerDiv > p {
+  color: #2b3a45;
+  margin: 0 0 8px;
+}
+/* 2D fallback mission terminals: clearly highlight the active objective. */
+.hotspot.active-mission {
+  background: #7df2b2;
+  border-color: #062c1c;
+  box-shadow: 0 0 0 4px rgba(125, 242, 178, 0.45), 0 0 16px #7df2b2;
+  z-index: 3;
+}
+.hotspot.solved-mission {
+  background: #4caf50;
+  border-color: #d8ffe0;
+  animation: none;
+}
 @media screen and (max-width: 1000px) {
   .content ul li {
     padding: 6px;

@@ -2,7 +2,8 @@ import * as THREE from "three";
 import "./style.css";
 import gsap from "gsap";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { DRACOLoader } from "three/examples/jsm/Addons.js";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import Shepherd from "shepherd.js";
 import "shepherd.js/dist/css/shepherd.css";
 
@@ -19,20 +20,49 @@ const camera = new THREE.PerspectiveCamera(
 camera.position.set(0.5, 0, 25);
 scene.add(camera);
 
-// Add renderer
-const renderer = new THREE.WebGLRenderer({
-  antialias: (window.devicePixelRatio || 1) <= 1,
-  powerPreference: "high-performance",
-  canvas: document.getElementById("webgl"),
-});
+// Add renderer (WebGL failures fall back to the playable 2D campus map).
+// Direct rendering with native MSAA avoids the extra full-screen render targets,
+// blur passes and startup PMREM bake that caused stutter on ordinary laptops.
+let renderer = null;
+let webglFailed = false;
+let webglContextLost = false;
+let mode2D = false;
 const isLowPowerDevice = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLowPowerDevice ? 1.25 : 1.5));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = false;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.45;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-document.body.appendChild(renderer.domElement);
+const enableShadows = !isLowPowerDevice;
+const INITIAL_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, isLowPowerDevice ? 1 : 1.25);
+
+try {
+  renderer = new THREE.WebGLRenderer({
+    antialias: !isLowPowerDevice,
+    powerPreference: "high-performance",
+    canvas: document.getElementById("webgl"),
+  });
+} catch (err) {
+  webglFailed = true;
+  console.error("WebGL initialization failed:", err);
+}
+
+if (renderer) {
+  renderer.setPixelRatio(INITIAL_PIXEL_RATIO);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = enableShadows;
+  renderer.shadowMap.autoUpdate = false; // Only re-render shadow map when the camera moves.
+  renderer.shadowMap.needsUpdate = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.25;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.domElement.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    webglContextLost = true;
+    showFallbackError("The browser lost its WebGL graphics context.");
+  });
+  renderer.domElement.addEventListener("webglcontextrestored", () => {
+    webglContextLost = false;
+    if (!mode2D) hideFallbackError();
+    if (renderer) renderer.shadowMap.needsUpdate = true;
+  });
+}
 
 // Raycaster for collision detection
 const raycaster = new THREE.Raycaster();
@@ -66,45 +96,135 @@ function firstVisibleHit(hits) {
 let tree;
 // Load the GLTF model
 
-let item;
+let item = 1;
+let enterCampusReady = false;
+let enterCampusBound = false;
+let secondaryModelsStarted = false;
+let loadWatchdog = null;
+
+// ---------------------------------------------------------------------------
+// WebGL / asset fallback. Both 3D and 2D share the exact same gameState,
+// timer, scoring, evidence board and puzzle validation.
+// ---------------------------------------------------------------------------
+function showFallbackError(reason) {
+  if (mode2D) return;
+  const box = document.getElementById("fallbackError");
+  if (!box) return;
+  box.style.display = "flex";
+  const heading = box.querySelector("h2");
+  if (heading) heading.textContent = "3D Campus Unavailable - 2D Mode Ready";
+  const desc = box.querySelector("#fallbackErrorInnerDiv > p");
+  if (desc) desc.textContent = reason || "The 3D campus could not start on this device.";
+  const mapBtn = document.getElementById("showBackupMap");
+  if (mapBtn) mapBtn.textContent = "Play Mission in 2D Map";
+  const loadingP = document.getElementById("loadingP");
+  if (loadingP) loadingP.style.display = "none";
+  const firstLoad = document.getElementById("firstLoad");
+  if (firstLoad) firstLoad.style.display = "none";
+}
+
+function hideFallbackError() {
+  const box = document.getElementById("fallbackError");
+  if (box) box.style.display = "none";
+}
+
+function enter2DMode() {
+  mode2D = true;
+  webglFailed = false;
+  webglContextLost = false;
+  if (loadWatchdog) { clearTimeout(loadWatchdog); loadWatchdog = null; }
+  hideFallbackError();
+  const loadingP = document.getElementById("loadingP");
+  if (loadingP) loadingP.style.display = "none";
+  const mainmap = document.getElementById("Mainmap");
+  if (mainmap) { mainmap.style.display = "block"; mainmap.style.zIndex = "2"; mainmap.style.backgroundColor = "#08101c"; }
+  const hide2 = document.getElementById("hide2");
+  if (hide2) hide2.style.display = "none";
+  const briefing = document.querySelector(".page");
+  if (briefing && !(typeof gameState !== "undefined" && gameState.started)) {
+    briefing.style.display = "flex";
+    briefing.style.zIndex = "30";
+  }
+  const minimap = document.getElementById("Minimap");
+  if (minimap) minimap.style.display = "none";
+  renderFullCampusMap();
+  updateHUD();
+}
+
 const LM = new THREE.LoadingManager();
 LM.onStart = function (url, itemsLoaded, itemsTotal) {
-  item = itemsTotal;
-  document.getElementById("loadingP").style.display = "block";
+  if (itemsTotal > 0) item = itemsTotal;
+  const loadingP = document.getElementById("loadingP");
+  if (loadingP && !mode2D) loadingP.style.display = "block";
 };
-LM.onProgress = (Loaded, total) => {
-  let count = total * 4;
+LM.onProgress = (_url, loaded, total) => {
+  if (mode2D) return;
+  const done = Number.isFinite(loaded) ? loaded : 0;
+  const safeTotal = Math.max(Number.isFinite(total) ? total : 0, done, 1);
+  const pct = Math.min(95, Math.max(5, Math.round((100 * done) / safeTotal)));
   const status =
-    count < 10
+    pct < 25
       ? "Loading assets..."
-      : count < 30
+      : pct < 60
       ? "Preparing environment..."
-      : count < 75
+      : pct < 90
       ? "Setting up buildings..."
       : "Almost ready...";
-  document.getElementById("count").innerText = status + " " + count + "%";
-  console.log(count);
+  const count = document.getElementById("count");
+  if (count) count.innerText = status + " " + pct + "%";
+};
+LM.onError = () => {
+  // Optional sub-assets must never block entry; a primary failure is handled by land2's onError.
 };
 LM.onLoad = function () {
-  console.log(item);
-  if (item >= 1) {
-    document.getElementById("firstLoad").style.display = "none";
-    document.getElementById("secLoad").style.display = "block";
-    document.getElementById("afterLoad").style.display = "block";
-    tl.fromTo("#secLoad", { opacity: 0 }, { opacity: 1 });
+  if (loadWatchdog) { clearTimeout(loadWatchdog); loadWatchdog = null; }
+  revealEnterCampus(false);
+};
 
-    let myStart = 0;
-    document.getElementById("secLoad").addEventListener("click", () => {
-      if (myStart < 1) {
-        t3.fromTo("#loadingP", { display: "block" }, { display: "none" });
-        t2.fromTo("#loadingP", { opacity: 1 }, { opacity: 0 });
-        t3.fromTo("#secLoad", { display: "block" }, { display: "none" });
-        startGame();
-        myStart += 2;
-      }
+// Secondary building models load only after the essential campus is ready, so they
+// don't compete with land2.gltf for bandwidth or the DRACO decode workers.
+const LM_SECONDARY = new THREE.LoadingManager();
+LM_SECONDARY.onError = () => {};
+
+function revealEnterCampus(timedOut) {
+  if (enterCampusReady || webglFailed || mode2D) return;
+  enterCampusReady = true;
+  const firstLoad = document.getElementById("firstLoad");
+  const secLoad = document.getElementById("secLoad");
+  const afterLoad = document.getElementById("afterLoad");
+  const loadingP = document.getElementById("loadingP");
+  if (firstLoad) firstLoad.style.display = "none";
+  if (loadingP) loadingP.style.display = "block";
+  if (secLoad) secLoad.style.display = "block";
+  if (afterLoad) afterLoad.style.display = "block";
+  if (timedOut) {
+    const count = document.getElementById("count");
+    if (count) count.innerText = "Some assets are still loading - you may enter now";
+    showAlert("Some decorative campus assets are still loading. Essential buildings and terminals are ready.", "info", 5000);
+  }
+  if (tl) tl.fromTo("#secLoad", { opacity: 0 }, { opacity: 1 });
+  if (!enterCampusBound && secLoad) {
+    enterCampusBound = true;
+    secLoad.addEventListener("click", () => {
+      if (secLoad.dataset.entered) return;
+      secLoad.dataset.entered = "1";
+      t3.fromTo("#loadingP", { display: "block" }, { display: "none" });
+      t2.fromTo("#loadingP", { opacity: 1 }, { opacity: 0 });
+      t3.fromTo("#secLoad", { display: "block" }, { display: "none" });
+      startGame();
+      // Defer heavy secondary buildings until after the player enters campus,
+      // so the initial menu and DRACO decoders never compete for bandwidth.
+      startSecondaryModels();
     });
   }
-};
+}
+
+function startSecondaryModels() {
+  if (secondaryModelsStarted || webglFailed || mode2D) return;
+  secondaryModelsStarted = true;
+  loadSecondaryModels();
+}
+
 const ASSET_BASE = import.meta.env.BASE_URL || "/";
 const assetUrl = (p) => `${ASSET_BASE}${String(p).replace(/^\/+/, "")}`;
 
@@ -120,6 +240,688 @@ const makeModelLoader = (manager) => {
   return gltfLoader;
 };
 
+// Sharpen oblique ground/road textures, tune window glass for the 2 AM look,
+// and let solid building meshes cast shadows without turning foliage cards into
+// rectangular shadow stamps.
+const maxAnisotropy = renderer ? Math.min(renderer.capabilities.getMaxAnisotropy(), 8) : 1;
+const upgradedMaterials = new Set();
+function upgradeSceneMaterials(root) {
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    const isFoliageCard = /oak|pine|tree1/i.test(child.name) || child.material?.alphaTest > 0 || child.material?.transparent;
+    const isGround = /terrain|ground|road|land|plane/i.test(child.name);
+    child.castShadow = enableShadows && !isFoliageCard && !isGround;
+    child.receiveShadow = enableShadows;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const mat of mats) {
+      if (!mat || upgradedMaterials.has(mat)) continue;
+      upgradedMaterials.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value && value.isTexture) {
+          value.anisotropy = maxAnisotropy;
+          if (!value.generateMipmaps && value.minFilter !== THREE.NearestFilter) value.generateMipmaps = true;
+        }
+      }
+      if (mat.isMeshStandardMaterial && /window/i.test(mat.name)) {
+        mat.emissive = new THREE.Color(0xffd7a1);
+        mat.emissiveIntensity = 0.55;
+        mat.roughness = Math.min(mat.roughness, 0.25);
+        mat.metalness = Math.max(mat.metalness, 0.25);
+        mat.needsUpdate = true;
+      }
+    }
+  });
+}
+
+// ===========================================================================
+// Real campus road: the glTF's road ("main_road") and ground ("mainland") use
+// default-white materials that read as snow at night. Replace them with dark
+// asphalt, concrete curbs/sidewalks and muted campus lawn, then build the road
+// elements (lane paint, crosswalks, drains, manholes, speed humps, street lamps)
+// directly from the road mesh geometry. All textures are procedural.
+// ===========================================================================
+function createCampusSurfaceTextures() {
+  const size = 512;
+
+  // --- Asphalt: dark charcoal with aggregate grain, wear patches, hairline cracks
+  const asphaltCanvas = document.createElement('canvas');
+  asphaltCanvas.width = asphaltCanvas.height = size;
+  const actx = asphaltCanvas.getContext('2d');
+  actx.fillStyle = '#2b2f35';
+  actx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 160; i++) {
+    const x = Math.random() * size, y = Math.random() * size, r = 8 + Math.random() * 46;
+    actx.fillStyle = Math.random() < 0.55 ? 'rgba(14,16,20,0.11)' : 'rgba(88,94,102,0.07)';
+    actx.beginPath(); actx.arc(x, y, r, 0, Math.PI * 2); actx.fill();
+  }
+  const img = actx.getImageData(0, 0, size, size);
+  const data = img.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const n = (Math.random() - 0.5) * 28;
+    data[i] = Math.max(0, Math.min(255, data[i] + n));
+    data[i + 1] = Math.max(0, Math.min(255, data[i + 1] + n));
+    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + n));
+  }
+  actx.putImageData(img, 0, 0);
+  for (let i = 0; i < 2600; i++) {
+    actx.fillStyle = Math.random() < 0.5 ? 'rgba(148,154,160,0.18)' : 'rgba(8,10,14,0.3)';
+    actx.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 1.8, 1 + Math.random() * 1.8);
+  }
+  actx.strokeStyle = 'rgba(8,10,14,0.45)';
+  actx.lineWidth = 1.1;
+  for (let c = 0; c < 7; c++) {
+    let x = Math.random() * size, y = Math.random() * size;
+    actx.beginPath(); actx.moveTo(x, y);
+    for (let s = 0; s < 7; s++) {
+      x += (Math.random() - 0.5) * 34; y += (Math.random() - 0.5) * 34;
+      actx.lineTo(x, y);
+    }
+    actx.stroke();
+  }
+
+  // --- Concrete pavers for sidewalks / walkways
+  const paverCanvas = document.createElement('canvas');
+  paverCanvas.width = paverCanvas.height = size;
+  const pctx = paverCanvas.getContext('2d');
+  pctx.fillStyle = '#585d5c';
+  pctx.fillRect(0, 0, size, size);
+  const cols = 8, rows = 8;
+  const pw = size / cols, ph = size / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const shade = 118 + Math.floor((Math.random() - 0.5) * 26);
+      pctx.fillStyle = `rgb(${shade},${shade + 2},${shade})`;
+      const offset = (r % 2) * pw * 0.5;
+      pctx.fillRect(c * pw + offset + 2, r * ph + 2, pw - 4, ph - 4);
+    }
+  }
+  const pimg = pctx.getImageData(0, 0, size, size);
+  for (let i = 0; i < pimg.data.length; i += 4) {
+    const n = (Math.random() - 0.5) * 18;
+    pimg.data[i] += n; pimg.data[i + 1] += n; pimg.data[i + 2] += n;
+  }
+  pctx.putImageData(pimg, 0, 0);
+
+  // --- Muted campus lawn / earth (regular university grounds, not snow)
+  const lawnCanvas = document.createElement('canvas');
+  lawnCanvas.width = lawnCanvas.height = size;
+  const lctx = lawnCanvas.getContext('2d');
+  lctx.fillStyle = '#3b492f';
+  lctx.fillRect(0, 0, size, size);
+  const lawnTones = ['#445337', '#33412a', '#4d5839', '#5a583b', '#2d3826'];
+  for (let i = 0; i < 420; i++) {
+    lctx.fillStyle = lawnTones[Math.floor(Math.random() * lawnTones.length)];
+    lctx.globalAlpha = 0.18 + Math.random() * 0.3;
+    lctx.beginPath();
+    lctx.ellipse(Math.random() * size, Math.random() * size, 6 + Math.random() * 28, 4 + Math.random() * 18, Math.random() * Math.PI, 0, Math.PI * 2);
+    lctx.fill();
+  }
+  lctx.globalAlpha = 1;
+  for (let i = 0; i < 4000; i++) {
+    lctx.strokeStyle = Math.random() < 0.5 ? 'rgba(112,128,76,0.24)' : 'rgba(28,38,22,0.35)';
+    lctx.lineWidth = 1;
+    const x = Math.random() * size, y = Math.random() * size;
+    lctx.beginPath(); lctx.moveTo(x, y); lctx.lineTo(x + (Math.random() - 0.5) * 4, y - 2 - Math.random() * 4); lctx.stroke();
+  }
+
+  // --- Worn dusty road paint (not glowing white)
+  const paintCanvas = document.createElement('canvas');
+  paintCanvas.width = paintCanvas.height = 128;
+  const ptctx = paintCanvas.getContext('2d');
+  ptctx.fillStyle = '#c6c6b8';
+  ptctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 900; i++) {
+    ptctx.fillStyle = Math.random() < 0.5 ? 'rgba(40,44,48,0.22)' : 'rgba(255,255,240,0.12)';
+    ptctx.fillRect(Math.random() * 128, Math.random() * 128, 1 + Math.random() * 3, 1 + Math.random() * 3);
+  }
+
+  const makeTex = (canvas, srgb) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.anisotropy = maxAnisotropy;
+    return tex;
+  };
+  return {
+    asphalt: makeTex(asphaltCanvas, true),
+    asphaltBump: makeTex(asphaltCanvas, false),
+    paver: makeTex(paverCanvas, true),
+    paverBump: makeTex(paverCanvas, false),
+    lawn: makeTex(lawnCanvas, true),
+    paint: makeTex(paintCanvas, true),
+  };
+}
+
+const surfaceTex = createCampusSurfaceTextures();
+
+function applyWorldRepeat(mesh, textures, tileMeters = 7) {
+  const uv = mesh.geometry && mesh.geometry.attributes.uv;
+  if (!uv || uv.count === 0) return;
+  const box = new THREE.Box3().setFromObject(mesh);
+  const size = box.getSize(new THREE.Vector3());
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    if (u < minU) minU = u; if (u > maxU) maxU = u;
+    if (v < minV) minV = v; if (v > maxV) maxV = v;
+  }
+  const repU = THREE.MathUtils.clamp((size.x / Math.max(0.001, maxU - minU)) / tileMeters, 0.4, 90);
+  const repV = THREE.MathUtils.clamp((size.z / Math.max(0.001, maxV - minV)) / tileMeters, 0.4, 90);
+  for (const tex of textures) tex.repeat.set(repU, repV);
+}
+
+function cloneTiled(baseTex, repU = 1, repV = 1) {
+  const tex = baseTex.clone();
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repU, repV);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const roadMat = {
+  sidewalk: new THREE.MeshStandardMaterial({
+    map: cloneTiled(surfaceTex.paver, 1, 1), bumpMap: cloneTiled(surfaceTex.paverBump, 1, 1),
+    bumpScale: 0.015, color: 0x9fa39e, roughness: 0.9, metalness: 0.02,
+  }),
+  paint: new THREE.MeshStandardMaterial({
+    map: surfaceTex.paint, color: 0xd6d5c8, roughness: 0.82, metalness: 0,
+    side: THREE.DoubleSide,
+  }),
+  yellow: new THREE.MeshStandardMaterial({
+    map: surfaceTex.paint, color: 0xd2a53f, roughness: 0.8, metalness: 0,
+    side: THREE.DoubleSide,
+  }),
+  darkAsphalt: new THREE.MeshStandardMaterial({
+    color: 0x23272d, roughness: 0.88, metalness: 0.02,
+  }),
+  iron: new THREE.MeshStandardMaterial({
+    color: 0x262a30, roughness: 0.55, metalness: 0.65,
+  }),
+  pole: new THREE.MeshStandardMaterial({
+    color: 0x1c2128, roughness: 0.5, metalness: 0.7,
+  }),
+  lampHead: new THREE.MeshStandardMaterial({
+    color: 0xffe2b4, emissive: 0xffbe70, emissiveIntensity: 2.4, roughness: 0.3,
+  }),
+};
+
+let campusRoadMesh = null;
+let campusGroundMesh = null;
+let campusRoadSegments = [];
+let roadDetailsBuilt = false;
+const streetLamps = [];
+const streetLampLights = [];
+
+const _surfaceRay = new THREE.Raycaster();
+const _surfaceDown = new THREE.Vector3(0, -1, 0);
+function sampleRoadSurfaceY(x, z, fallback = -1.7) {
+  const targets = [];
+  if (campusRoadMesh) targets.push(campusRoadMesh);
+  if (campusGroundMesh) targets.push(campusGroundMesh);
+  if (!targets.length) return fallback;
+  _surfaceRay.set(new THREE.Vector3(x, 30, z), _surfaceDown);
+  _surfaceRay.far = 60;
+  const hits = _surfaceRay.intersectObjects(targets, false);
+  return hits.length ? hits[0].point.y : fallback;
+}
+
+function makeSurfaceMaterial(kind, mesh, tileMeters) {
+  if (kind === 'asphalt') {
+    const map = surfaceTex.asphalt.clone();
+    const bump = surfaceTex.asphaltBump.clone();
+    applyWorldRepeat(mesh, [map, bump], tileMeters);
+    return new THREE.MeshStandardMaterial({
+      map, bumpMap: bump, bumpScale: 0.03,
+      color: 0xd2d6db, roughness: 0.88, metalness: 0.02, side: THREE.DoubleSide,
+    });
+  }
+  if (kind === 'paver') {
+    const map = surfaceTex.paver.clone();
+    const bump = surfaceTex.paverBump.clone();
+    applyWorldRepeat(mesh, [map, bump], tileMeters);
+    return new THREE.MeshStandardMaterial({
+      map, bumpMap: bump, bumpScale: 0.018,
+      color: 0xa8aca7, roughness: 0.9, metalness: 0.02, side: THREE.DoubleSide,
+    });
+  }
+  const map = surfaceTex.lawn.clone();
+  applyWorldRepeat(mesh, [map], tileMeters);
+  return new THREE.MeshStandardMaterial({
+    map, color: 0xc9d4bc, roughness: 0.96, metalness: 0, side: THREE.DoubleSide,
+  });
+}
+
+function splitRoadCurbGroups(roadMesh) {
+  const geo = roadMesh.geometry;
+  const pos = geo.attributes.position;
+  const index = geo.index;
+  if (!pos || !index) return;
+  const triCount = Math.floor(index.count / 3);
+  const top = [], rest = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index.getX(t * 3), i1 = index.getX(t * 3 + 1), i2 = index.getX(t * 3 + 2);
+    a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+    n.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a)).normalize();
+    (Math.abs(n.y) > 0.7 ? top : rest).push(i0, i1, i2);
+  }
+  // Top faces become asphalt; vertical risers + underside become concrete curbs.
+  const ordered = new Uint32Array(top.length + rest.length);
+  ordered.set(top, 0);
+  ordered.set(rest, top.length);
+  geo.setIndex(new THREE.BufferAttribute(ordered, 1));
+  geo.clearGroups();
+  geo.addGroup(0, top.length, 0);
+  geo.addGroup(top.length, rest.length, 1);
+
+  const asphaltMap = surfaceTex.asphalt.clone();
+  const asphaltBump = surfaceTex.asphaltBump.clone();
+  applyWorldRepeat(roadMesh, [asphaltMap, asphaltBump], 7);
+  const asphalt = new THREE.MeshStandardMaterial({
+    map: asphaltMap, bumpMap: asphaltBump, bumpScale: 0.03,
+    color: 0xd2d6db, roughness: 0.88, metalness: 0.02, side: THREE.DoubleSide,
+  });
+  const curbMap = surfaceTex.paver.clone();
+  const curbBump = surfaceTex.paverBump.clone();
+  applyWorldRepeat(roadMesh, [curbMap, curbBump], 2.5);
+  const curb = new THREE.MeshStandardMaterial({
+    map: curbMap, bumpMap: curbBump, bumpScale: 0.015,
+    color: 0x9a9d99, roughness: 0.9, metalness: 0.02, side: THREE.DoubleSide,
+  });
+  roadMesh.material = [asphalt, curb];
+}
+
+function replaceWhiteSnowMaterials(root) {
+  root.updateMatrixWorld(true);
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    const name = child.name.toLowerCase();
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    const isMainRoad = name === 'main_road';
+    const isMainLand = name === 'mainland';
+
+    // Map each primitive individually: e.g. Cube.011 mixes a white road strip
+    // (Material.089) with gray walkway paving (walkway).
+    const replacement = mats.map((m) => {
+      const mn = (m && m.name) || '';
+      if (isMainRoad || mn === 'Material.089' || name === 'main_road_strip') return 'asphalt';
+      if (isMainLand || mn === 'Material.088' || mn === 'Material.118') return 'lawn';
+      if (/^walkway/i.test(name) || mn === 'walkway') return 'paver';
+      return null;
+    });
+
+    if (replacement.some(Boolean)) {
+      const cache = new Map();
+      if (isMainRoad) {
+        campusRoadMesh = child;
+        splitRoadCurbGroups(child);
+      } else {
+        child.material = mats.map((m, i) => {
+          const kind = replacement[i];
+          if (!kind) return m;
+          if (!cache.has(kind)) cache.set(kind, makeSurfaceMaterial(kind, child, kind === 'lawn' ? 9 : 4));
+          return cache.get(kind);
+        });
+      }
+      if (isMainLand) {
+        campusGroundMesh = child;
+      }
+      return;
+    }
+
+    // Neutralize any leftover pure-white emissive panels that read as snow.
+    for (const mat of mats) {
+      if (mat && mat.emissive && mat.emissive.r > 0.9 && mat.emissive.g > 0.9 && mat.emissive.b > 0.9) {
+        mat.emissive.setHex(0x000000);
+        mat.color.setHex(0x2a3442);
+        mat.roughness = 0.75;
+        mat.metalness = 0.1;
+        mat.needsUpdate = true;
+      }
+    }
+  });
+}
+
+// Analyze the road mesh's top triangles to recover real road ribbons
+// (centerline, direction, width, elevation) for placing road furniture.
+function extractRoadSegments(roadMesh) {
+  const geo = roadMesh.geometry;
+  const pos = geo.attributes.position;
+  const index = geo.index;
+  if (!pos || !index) return [];
+  const triCount = Math.floor(index.count / 3);
+  const topTris = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3(), n = new THREE.Vector3();
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index.getX(t * 3), i1 = index.getX(t * 3 + 1), i2 = index.getX(t * 3 + 2);
+    a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+    n.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a)).normalize();
+    if (n.y > 0.7) topTris.push([i0, i1, i2]);
+  }
+
+  const edgeKey = (u, v) => (u < v ? u + '_' + v : v + '_' + u);
+  const edgeMap = new Map();
+  topTris.forEach((tri, ti) => {
+    for (let e = 0; e < 3; e++) {
+      const k = edgeKey(tri[e], tri[(e + 1) % 3]);
+      let list = edgeMap.get(k);
+      if (!list) { list = []; edgeMap.set(k, list); }
+      list.push(ti);
+    }
+  });
+
+  const used = new Set();
+  const segments = [];
+  for (const [k, list] of edgeMap) {
+    if (list.length !== 2) continue;
+    const t0 = list[0], t1 = list[1];
+    if (used.has(t0) || used.has(t1)) continue;
+    const verts = [];
+    const seen = new Set();
+    for (const vi of [...topTris[t0], ...topTris[t1]]) {
+      if (!seen.has(vi)) { seen.add(vi); verts.push(vi); }
+    }
+    if (verts.length !== 4) continue;
+    used.add(t0); used.add(t1);
+    const pts = verts.map((vi) => new THREE.Vector3().fromBufferAttribute(pos, vi));
+    const center = new THREE.Vector3();
+    pts.forEach((p) => center.add(p));
+    center.multiplyScalar(0.25);
+
+    // Principal axis in XZ gives the road direction.
+    let sxx = 0, szz = 0, sxz = 0;
+    for (const p of pts) {
+      const dx = p.x - center.x, dz = p.z - center.z;
+      sxx += dx * dx; szz += dz * dz; sxz += dx * dz;
+    }
+    const angle = 0.5 * Math.atan2(2 * sxz, sxx - szz);
+    const dir = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+    const right = new THREE.Vector3(-dir.z, 0, dir.x);
+    let minP = Infinity, maxP = -Infinity, minR = Infinity, maxR = -Infinity;
+    for (const p of pts) {
+      const dx = p.x - center.x, dz = p.z - center.z;
+      const along = dx * dir.x + dz * dir.z;
+      const across = dx * right.x + dz * right.z;
+      if (along < minP) minP = along; if (along > maxP) maxP = along;
+      if (across < minR) minR = across; if (across > maxR) maxR = across;
+    }
+    const length = maxP - minP;
+    const width = maxR - minR;
+    if (length < 4 || width < 5 || width > 32) continue;
+    const start = center.clone().addScaledVector(dir, minP);
+    const end = center.clone().addScaledVector(dir, maxP);
+    start.y = end.y = center.y;
+    segments.push({ start, end, dir, right, length, width, y: center.y });
+  }
+  return segments;
+}
+
+// --- Geometry batches so all road furniture renders in a handful of draw calls
+function makeBoxBatch() {
+  return { geos: [] };
+}
+function pushBox(batch, w, h, d, x, y, z, yaw = 0, uvTile = 3) {
+  const g = new THREE.BoxGeometry(w, h, d);
+  const pos = g.attributes.position, uv = g.attributes.uv, nor = g.attributes.normal;
+  for (let i = 0; i < uv.count; i++) {
+    if (Math.abs(nor.getY(i)) > 0.5) {
+      uv.setXY(i, (pos.getX(i) + x) / uvTile, (pos.getZ(i) + z) / uvTile);
+    } else {
+      uv.setXY(i, (pos.getX(i) + pos.getZ(i) + x + z) / uvTile, (pos.getY(i) + y) / uvTile);
+    }
+  }
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+    new THREE.Vector3(1, 1, 1)
+  );
+  g.applyMatrix4(m);
+  batch.geos.push(g);
+}
+function makeFlatBatch() {
+  return { positions: [], normals: [], uvs: [], indices: [] };
+}
+function pushFlatQuad(batch, c, dir, right, alongStart, alongEnd, acrossStart, acrossEnd, y) {
+  const base = batch.positions.length / 3;
+  const corners = [
+    [alongStart, acrossStart], [alongEnd, acrossStart],
+    [alongEnd, acrossEnd], [alongStart, acrossEnd],
+  ];
+  for (const [al, ac] of corners) {
+    batch.positions.push(
+      c.x + dir.x * al + right.x * ac,
+      y,
+      c.z + dir.z * al + right.z * ac
+    );
+    batch.normals.push(0, 1, 0);
+    batch.uvs.push((c.x + dir.x * al + right.x * ac) / 2, (c.z + dir.z * al + right.z * ac) / 2);
+  }
+  batch.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+function flatBatchToGeometry(batch) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(batch.normals, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(batch.uvs, 2));
+  g.setIndex(batch.indices);
+  return g;
+}
+function addBatchMesh(parent, batch, material, castShadow = false, receiveShadow = true) {
+  if (!batch.geos || batch.geos.length === 0) return null;
+  const geo = mergeGeometries(batch.geos, false);
+  batch.geos.forEach((g) => g.dispose());
+  if (!geo) return null;
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.castShadow = enableShadows && castShadow;
+  mesh.receiveShadow = enableShadows && receiveShadow;
+  parent.add(mesh);
+  return mesh;
+}
+
+function buildRoadSignTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256; canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#1d3b2c';
+  ctx.fillRect(0, 0, 256, 160);
+  ctx.strokeStyle = '#dfe3d8';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 240, 144);
+  ctx.fillStyle = '#eef0e6';
+  ctx.font = 'bold 34px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('CAMPUS', 128, 62);
+  ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.fillText('SLOW • 20', 128, 110);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+function buildCampusRoadDetails() {
+  if (!campusRoadMesh || roadDetailsBuilt) return;
+  roadDetailsBuilt = true;
+  campusRoadSegments = extractRoadSegments(campusRoadMesh);
+  if (!campusRoadSegments.length) return;
+
+  const root = new THREE.Group();
+  root.name = 'campusRoadDetails';
+  scene.add(root);
+
+  const whitePaint = makeFlatBatch();
+  const yellowPaint = makeFlatBatch();
+  const concrete = makeBoxBatch();
+  const darkAsphalt = makeBoxBatch();
+  const iron = makeBoxBatch();
+  const poles = makeBoxBatch();
+  const heads = makeBoxBatch();
+  const haloPositions = [];
+  const haloColors = [];
+
+  let lampIndex = 0;
+  let humpCount = 0;
+
+  for (const seg of campusRoadSegments) {
+    const { start, end, dir, right, length, width, y } = seg;
+    const origin = start.clone().add(end).multiplyScalar(0.5);
+    const yaw = Math.atan2(dir.z, dir.x);
+    const halfW = width * 0.5;
+    const trim = Math.min(1.5, length * 0.12);
+    const paintY = y + 0.035;
+
+    // Dashed center line + solid shoulder lines
+    const dashPeriod = 8.0;
+    for (let s = 2; s < length - 3; s += dashPeriod) {
+      const dEnd = Math.min(s + 3.2, length - 1.5);
+      pushFlatQuad(whitePaint, start, dir, right, s, dEnd, -0.11, 0.11, paintY);
+    }
+    for (const side of [-1, 1]) {
+      const edge = side * (halfW - 0.85);
+      pushFlatQuad(whitePaint, start, dir, right, trim, length - trim, edge - 0.07, edge + 0.07, paintY);
+      // Concrete curb cap and a paved sidewalk strip outside the existing curb
+      pushBox(concrete, length, 0.08, 0.4, origin.x + right.x * side * (halfW - 0.15), y + 0.04, origin.z + right.z * side * (halfW - 0.15), yaw, 3);
+      pushBox(concrete, length, 0.06, 2.1, origin.x + right.x * side * (halfW + 1.25), y - 0.02, origin.z + right.z * side * (halfW + 1.25), yaw, 3);
+    }
+
+    // Crosswalk + stop line at the far end of major segments
+    if (length > 16 && width > 8) {
+      const cwStart = length - 4.6;
+      for (let ac = -halfW + 1.1; ac < halfW - 1.1; ac += 1.35) {
+        pushFlatQuad(whitePaint, start, dir, right, cwStart, cwStart + 3.0, ac, Math.min(ac + 0.72, halfW - 0.9), paintY);
+      }
+      pushFlatQuad(whitePaint, start, dir, right, cwStart - 1.5, cwStart - 1.15, -halfW + 0.9, halfW - 0.9, paintY);
+    }
+
+    // Speed hump on the longest / entrance-side road segment
+    if (humpCount < 2 && length > 26) {
+      const humpAt = length * 0.35;
+      pushBox(darkAsphalt, 3.4, 0.24, width - 1.2,
+        start.x + dir.x * humpAt, y + 0.1, start.z + dir.z * humpAt, yaw, 2);
+      for (let ac = -halfW + 1.0; ac < halfW - 0.8; ac += 2.0) {
+        pushFlatQuad(yellowPaint, start, dir, right, humpAt - 1.5, humpAt + 1.5, ac, ac + 0.95, y + 0.23);
+      }
+      humpCount++;
+    }
+
+    // Storm drains and manhole covers
+    const drainSpacing = isLowPowerDevice ? 40 : 26;
+    for (let s = 10; s < length - 6; s += drainSpacing) {
+      const side = ((Math.floor(s / drainSpacing) + lampIndex) % 2) ? 1 : -1;
+      const dx = start.x + dir.x * s + right.x * side * (halfW - 0.45);
+      const dz = start.z + dir.z * s + right.z * side * (halfW - 0.45);
+      pushBox(iron, 0.9, 0.06, 0.55, dx, y + 0.03, dz, yaw, 1);
+      for (let b = -0.3; b <= 0.3; b += 0.15) {
+        pushBox(iron, 0.06, 0.08, 0.5, dx + dir.x * b, y + 0.04, dz + dir.z * b, yaw, 1);
+      }
+    }
+    for (let s = 18; s < length - 10; s += 44) {
+      const dx = start.x + dir.x * s + right.x * (halfW * 0.42);
+      const dz = start.z + dir.z * s + right.z * (halfW * 0.42);
+      const cover = new THREE.CylinderGeometry(0.52, 0.52, 0.05, 12);
+      cover.translate(dx, y + 0.025, dz);
+      iron.geos.push(cover);
+    }
+
+    // Street lamps alternating sides with warm emissive heads + halos
+    const lampSpacing = isLowPowerDevice ? 52 : 34;
+    for (let s = 14, n = 0; s < length - 8; s += lampSpacing, n++) {
+      const side = (n + lampIndex) % 2 ? 1 : -1;
+      const px = start.x + dir.x * s + right.x * side * (halfW + 1.5);
+      const pz = start.z + dir.z * s + right.z * side * (halfW + 1.5);
+      const h = 7.2;
+      pushBox(poles, 0.24, h, 0.24, px, y + h * 0.5, pz, yaw, 1);
+      pushBox(poles, 0.16, 0.16, 2.4, px - right.x * side * 1.2, y + h - 0.15, pz - right.z * side * 1.2, yaw, 1);
+      const hx = px - right.x * side * 2.2;
+      const hz = pz - right.z * side * 2.2;
+      pushBox(heads, 0.65, 0.18, 0.42, hx, y + h - 0.24, hz, yaw, 1);
+      haloPositions.push(hx, y + h - 0.32, hz);
+      haloColors.push(1.0, 0.74, 0.44);
+      streetLamps.push(new THREE.Vector3(hx, y + h - 0.35, hz));
+    }
+    lampIndex++;
+  }
+
+  addBatchMesh(root, concrete, roadMat.sidewalk, false, true);
+  addBatchMesh(root, darkAsphalt, roadMat.darkAsphalt, false, true);
+  addBatchMesh(root, iron, roadMat.iron, false, true);
+  addBatchMesh(root, poles, roadMat.pole, true, true);
+  addBatchMesh(root, heads, roadMat.lampHead, false, false);
+
+  const whiteGeo = flatBatchToGeometry(whitePaint);
+  const whiteMesh = new THREE.Mesh(whiteGeo, roadMat.paint);
+  whiteMesh.receiveShadow = enableShadows;
+  root.add(whiteMesh);
+  const yellowGeo = flatBatchToGeometry(yellowPaint);
+  const yellowMesh = new THREE.Mesh(yellowGeo, roadMat.yellow);
+  yellowMesh.receiveShadow = enableShadows;
+  root.add(yellowMesh);
+
+  if (haloPositions.length) {
+    const haloGeo = new THREE.BufferGeometry();
+    haloGeo.setAttribute('position', new THREE.Float32BufferAttribute(haloPositions, 3));
+    haloGeo.setAttribute('color', new THREE.Float32BufferAttribute(haloColors, 3));
+    const halos = new THREE.Points(haloGeo, new THREE.PointsMaterial({
+      map: softDiscTexture, size: 5.5, sizeAttenuation: true,
+      vertexColors: true, transparent: true, opacity: 0.55,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
+    }));
+    root.add(halos);
+  }
+
+  // Two warm point lights track the closest street lamps, giving real light
+  // pools on the asphalt without multiplying shader light counts.
+  if (!isLowPowerDevice) {
+    for (let i = 0; i < 2; i++) {
+      const lamp = new THREE.PointLight(0xffc17a, 0, 42, 1.7);
+      scene.add(lamp);
+      streetLampLights.push(lamp);
+    }
+  }
+
+  // Campus zone signs near the first few road segments
+  if (campusRoadSegments.length) {
+    const signTex = buildRoadSignTexture();
+    const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.7, metalness: 0.05 });
+    const signBatch = makeBoxBatch();
+    const signPost = makeBoxBatch();
+    for (let i = 0; i < Math.min(3, campusRoadSegments.length); i++) {
+      const seg = campusRoadSegments[i];
+      const x = seg.start.x + seg.dir.x * 6 + seg.right.x * (seg.width * 0.5 + 2.2);
+      const z = seg.start.z + seg.dir.z * 6 + seg.right.z * (seg.width * 0.5 + 2.2);
+      const yaw = Math.atan2(seg.dir.z, seg.dir.x) + Math.PI * 0.5;
+      pushBox(signPost, 0.12, 2.8, 0.12, x, seg.y + 1.4, z, yaw, 1);
+      pushBox(signBatch, 1.7, 1.05, 0.08, x, seg.y + 2.65, z, yaw, 1);
+    }
+    addBatchMesh(root, signPost, roadMat.pole, true, true);
+    addBatchMesh(root, signBatch, signMat, false, false);
+  }
+}
+
+function updateStreetLampLights() {
+  if (!streetLampLights.length || !streetLamps.length) return;
+  const nearest = [[Infinity, -1], [Infinity, -1]];
+  for (let i = 0; i < streetLamps.length; i++) {
+    const d = streetLamps[i].distanceToSquared(camera.position);
+    if (d < nearest[0][0]) { nearest[1] = nearest[0]; nearest[0] = [d, i]; }
+    else if (d < nearest[1][0]) { nearest[1] = [d, i]; }
+  }
+  for (let k = 0; k < streetLampLights.length; k++) {
+    const idx = nearest[k][1];
+    const lamp = streetLampLights[k];
+    if (idx < 0 || nearest[k][0] > 90 * 90) {
+      lamp.intensity = 0;
+      continue;
+    }
+    lamp.position.copy(streetLamps[idx]);
+    lamp.intensity = 24;
+  }
+}
+
 const loader = makeModelLoader(LM);
 
 let buildings = [];
@@ -128,10 +930,17 @@ let infoBlocks = [];
 let hidePlaceholder = [];
 
 let fb1Model;
+if (webglFailed) {
+  showFallbackError("This browser or device cannot create a WebGL 3D context.");
+} else {
 loader.load(
   assetUrl("models/land2.gltf"),
   (gltf) => {
-    sanitizeBrandingMeshes(gltf.scene);
+    // Visual upgrades are optional: a failure here must never reject the glTF
+    // promise and trigger the 3D fallback for an otherwise valid campus model.
+    try { sanitizeBrandingMeshes(gltf.scene); } catch (e) { console.warn("Branding cleanup skipped:", e); }
+    try { replaceWhiteSnowMaterials(gltf.scene); } catch (e) { console.warn("Surface upgrade skipped:", e); }
+    try { upgradeSceneMaterials(gltf.scene); } catch (e) { console.warn("Material upgrade skipped:", e); }
     const model = gltf.scene;
     tree = model.getObjectByName("tree1");
 
@@ -177,21 +986,23 @@ loader.load(
   },
   undefined,
   (error) => {
-    console.error(error);
-    // Show the 2D map as fallback
-    handleModelLoadError();
-    showMap();
-    document.getElementById("Mainmap").style.display = "block";
+    const detail = error && (error.message || error.target?.src || String(error));
+    console.error("Essential campus model failed to load:", detail);
+    if (loadWatchdog) { clearTimeout(loadWatchdog); loadWatchdog = null; }
+    showFallbackError("The essential 3D campus model could not be loaded (" + detail + "). You can still play the full mission on the 2D campus map.");
   }
 );
+}
 
-let fb1Inner;
-const loader2 = makeModelLoader();
+let fb1Inner, model1, model2;
+function loadSecondaryModels() {
+const loader2 = makeModelLoader(LM_SECONDARY);
 
 loader2.load(
   assetUrl("models/innerFb1.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     const model = gltf.scene;
     model.visible = false;
     //fb1_innerStuff
@@ -207,11 +1018,11 @@ loader2.load(
 
 const loader3 = makeModelLoader();
 
-let model1;
 loader3.load(
   assetUrl("models/backBuildings.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     model1 = gltf.scene;
     model1.visible = false;
     // Lab1;
@@ -235,11 +1046,11 @@ loader3.load(
 
 const loader4 = makeModelLoader();
 
-let model2;
 loader4.load(
   assetUrl("models/backBuildingsOPTI.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     model2 = gltf.scene;
 
     // Lab1OPTI;
@@ -268,6 +1079,7 @@ loader5.load(
   assetUrl("models/secLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     model5 = gltf.scene;
     //library
     //fountainB
@@ -293,6 +1105,7 @@ loader6.load(
   assetUrl("models/thirdLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     model6 = gltf.scene;
     //BruceP
     //law
@@ -330,6 +1143,7 @@ loader7.load(
   assetUrl("models/fouthLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     model7 = gltf.scene;
     //fb3,fb2,lta,ltb,Sports
 
@@ -358,6 +1172,7 @@ loader8.load(
   assetUrl("models/fifthLoad.gltf"),
   (gltf) => {
     sanitizeBrandingMeshes(gltf.scene);
+    upgradeSceneMaterials(gltf.scene);
     model8 = gltf.scene;
     //extras
 
@@ -374,6 +1189,8 @@ loader8.load(
     console.error(error);
   }
 );
+} // end loadSecondaryModels
+
 // LOD switching by cached center distance (computing Box3.setFromObject every
 // frame was a major CPU stutter near the back buildings).
 const lodCenterCache = new WeakMap();
@@ -401,19 +1218,32 @@ function myLOD(threshold, highModel, lowModel) {
   }
 }
 
-// 2:00 AM night atmosphere: light fog + cool moonlight + soft fill (readable, not pitch-black)
-scene.fog = new THREE.FogExp2(0x17284c, 0.0013);
+// 2:00 AM night atmosphere: fog + cool moonlight + soft fill (readable, not pitch-black)
+const nightFogColor = 0x172a4f;
+scene.fog = new THREE.FogExp2(nightFogColor, 0.00155);
 
-const light = new THREE.DirectionalLight(0xbcd2f5, 1.25);
-light.position.set(80, 140, 60);
-light.castShadow = false; // shadow maps are disabled; avoid shadow bookkeeping
+const light = new THREE.DirectionalLight(0xc8dbff, 1.35);
+light.position.set(90, 160, 70);
+light.castShadow = enableShadows;
+if (enableShadows) {
+  light.shadow.mapSize.set(1024, 1024);
+  light.shadow.camera.near = 20;
+  light.shadow.camera.far = 320;
+  light.shadow.camera.left = -90;
+  light.shadow.camera.right = 90;
+  light.shadow.camera.top = 90;
+  light.shadow.camera.bottom = -90;
+  light.shadow.bias = -0.0008;
+  light.shadow.normalBias = 0.02;
+}
 scene.add(light);
+scene.add(light.target);
 
-const nightHemiLight = new THREE.HemisphereLight(0x4a6696, 0x1d2a44, 1.0);
+const nightHemiLight = new THREE.HemisphereLight(0x6e8fc2, 0x1a2742, 0.75);
 scene.add(nightHemiLight);
 
 // Gentle base fill so shaded walls and roads remain legible at night
-const nightFillLight = new THREE.AmbientLight(0x8fa8cc, 0.3);
+const nightFillLight = new THREE.AmbientLight(0x9bb4d8, 0.22);
 scene.add(nightFillLight);
 
 // Warm emergency glow pooled into 2 point lights positioned at the nearest
@@ -466,11 +1296,16 @@ camera.add(listener);
 const audioLoader = new THREE.AudioLoader();
 const walkSound = new THREE.Audio(listener);
 
-audioLoader.load(assetUrl("D-soundz/walk.wav"), function (buffer) {
-  walkSound.setBuffer(buffer);
-  walkSound.setLoop(true);
-  walkSound.setVolume(0.1);
-});
+let walkSoundLoaded = false;
+function loadWalkSound() {
+  if (walkSoundLoaded) return;
+  walkSoundLoaded = true;
+  audioLoader.load(assetUrl("D-soundz/walk.wav"), function (buffer) {
+    walkSound.setBuffer(buffer);
+    walkSound.setLoop(true);
+    walkSound.setVolume(0.1);
+  }, undefined, () => { walkSoundLoaded = false; });
+}
 
 let walking = false;
 
@@ -540,12 +1375,13 @@ function connectPanned(ctx, node, dest, pan = 0) {
 }
 
 function nightSchedule(nextFn, minMs, maxMs) {
+  const waitMs = (gameState.paused || gameState.ended) ? 1000 : nightRand(minMs, maxMs);
   const id = setTimeout(() => {
     nightSoundState.timers = nightSoundState.timers.filter((t) => t !== id);
     if (!ambienceState.playing || !ambienceEnabled) return;
-    nextFn();
+    if (!gameState.paused && !gameState.ended) nextFn();
     nightSchedule(nextFn, minMs, maxMs);
-  }, nightRand(minMs, maxMs));
+  }, waitMs);
   nightSoundState.timers.push(id);
 }
 
@@ -753,6 +1589,7 @@ function startAmbience() {
   const ctx = ensureAudioCtx();
   if (!ctx) return;
   if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  loadWalkSound();
 
   const master = ctx.createGain();
   master.gain.setValueAtTime(0.0001, ctx.currentTime);
@@ -815,6 +1652,7 @@ function startAmbience() {
   }, 12000);
 
   ambienceState.master = master;
+  ambienceState.nodes.push(master);
   // Layer the 2:00 AM night soundscape (breeze, crickets, night birds, rustles).
   startNightSoundscape(ctx);
   ambienceState.playing = true;
@@ -834,21 +1672,34 @@ function toggleAmbience() {
   syncAudioToggleUI();
 }
 
-// Window resize handler
-window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+// Resize renderer only when needed (debounced below).
+function applyRenderSize(pixelRatio) {
+  if (!renderer) return;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  if (pixelRatio !== undefined && pixelRatio !== renderer.getPixelRatio()) {
+    renderer.setPixelRatio(pixelRatio);
+  }
+  renderer.setSize(w, h);
+}
+
+// Window resize handler (debounced to avoid repeated render-target churn).
+let _resizeTimer = null;
+window.addEventListener("resize", () => {
+  if (_resizeTimer) clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(() => { _resizeTimer = null; applyRenderSize(); }, 60);
 });
 
-// Sky Shader
+// Sky Shader (night gradient + horizon haze matched to fog)
 const skyGeo = new THREE.SphereGeometry(1000, 32, 32);
 const skyMat = new THREE.ShaderMaterial({
   uniforms: {
-    topColor: { value: new THREE.Color(0x0b1636) },    // 2:00 AM night sky (lifted)
-    bottomColor: { value: new THREE.Color(0x223763) },
-    offset: { value: 33 },
-    exponent: { value: 0.6 },
+    topColor: { value: new THREE.Color(0x07122e) },
+    midColor: { value: new THREE.Color(0x1a2f5c) },
+    horizonColor: { value: new THREE.Color(0x2a3f66) },
+    fogColor: { value: new THREE.Color(nightFogColor) },
   },
   vertexShader: `
     varying vec3 vWorldPosition;
@@ -860,16 +1711,20 @@ const skyMat = new THREE.ShaderMaterial({
   `,
   fragmentShader: `
     uniform vec3 topColor;
-    uniform vec3 bottomColor;
-    uniform float offset;
-    uniform float exponent;
+    uniform vec3 midColor;
+    uniform vec3 horizonColor;
+    uniform vec3 fogColor;
     varying vec3 vWorldPosition;
     void main() {
-      float h = normalize(vWorldPosition + offset).y;
-      gl_FragColor = vec4(mix(bottomColor, topColor, max(pow(max(h, 0.0), exponent), 0.0)), 1.0);
+      float h = normalize(vWorldPosition).y;
+      vec3 high = mix(midColor, topColor, smoothstep(0.0, 0.65, h));
+      vec3 col = mix(horizonColor, high, smoothstep(-0.05, 0.25, h));
+      col = mix(fogColor, col, smoothstep(-0.15, 0.12, h));
+      gl_FragColor = vec4(col, 1.0);
     }
   `,
   side: THREE.BackSide,
+  fog: false,
 });
 
 const sky = new THREE.Mesh(skyGeo, skyMat);
@@ -891,24 +1746,97 @@ const starGeo = new THREE.BufferGeometry();
 starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
 const stars = new THREE.Points(
   starGeo,
-  new THREE.PointsMaterial({ color: 0xdce8ff, size: 2.0, sizeAttenuation: false, transparent: true, opacity: 0.8, fog: false })
+  new THREE.PointsMaterial({ color: 0xe6efff, size: isLowPowerDevice ? 1.4 : 1.8, sizeAttenuation: false, transparent: true, opacity: 0.9, fog: false })
 );
 scene.add(stars);
 
 const moon = new THREE.Mesh(
-  new THREE.SphereGeometry(22, 24, 24),
-  new THREE.MeshBasicMaterial({ color: 0xf1f5ff, fog: false })
+  new THREE.SphereGeometry(18, 24, 24),
+  new THREE.MeshBasicMaterial({ color: 0xf6f8ff, fog: false })
 );
 moon.position.set(320, 260, -620);
 scene.add(moon);
 
+const moonGlow = new THREE.Sprite(
+  new THREE.SpriteMaterial({
+    color: 0xaec8ff,
+    transparent: true,
+    opacity: 0.22,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  })
+);
+moonGlow.position.copy(moon.position);
+moonGlow.scale.set(170, 170, 1);
+scene.add(moonGlow);
+
 const moonHalo = new THREE.Mesh(
-  new THREE.CircleGeometry(48, 32),
-  new THREE.MeshBasicMaterial({ color: 0x9db8e8, transparent: true, opacity: 0.16, side: THREE.DoubleSide, fog: false, depthWrite: false })
+  new THREE.CircleGeometry(42, 32),
+  new THREE.MeshBasicMaterial({ color: 0xb9d2ff, transparent: true, opacity: 0.12, side: THREE.DoubleSide, fog: false, depthWrite: false })
 );
 moonHalo.position.copy(moon.position).add(new THREE.Vector3(0, 0, -2));
 moonHalo.lookAt(0, 0, 0);
 scene.add(moonHalo);
+
+// Soft radial sprite texture reused for the player contact shadow and night motes.
+const softDiscCanvas = document.createElement('canvas');
+softDiscCanvas.width = softDiscCanvas.height = 128;
+const softDiscCtx = softDiscCanvas.getContext('2d');
+const discGrad = softDiscCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+discGrad.addColorStop(0, 'rgba(255,255,255,1)');
+discGrad.addColorStop(0.45, 'rgba(255,255,255,0.55)');
+discGrad.addColorStop(1, 'rgba(255,255,255,0)');
+softDiscCtx.fillStyle = discGrad;
+softDiscCtx.fillRect(0, 0, 128, 128);
+const softDiscTexture = new THREE.CanvasTexture(softDiscCanvas);
+
+// Grounding contact shadow beneath the player (cheap even with shadows off on low-power).
+const playerShadow = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.4, 2.4),
+  new THREE.MeshBasicMaterial({
+    map: softDiscTexture,
+    color: 0x050b16,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  })
+);
+playerShadow.rotation.x = -Math.PI / 2;
+playerShadow.renderOrder = 1;
+scene.add(playerShadow);
+let _lastShadowX = Infinity, _lastShadowZ = Infinity, _lastGroundY = -1.7;
+
+// Drifting night motes around the player for depth/atmosphere (single draw call).
+const moteCount = isLowPowerDevice ? 90 : 180;
+const motePositions = new Float32Array(moteCount * 3);
+const moteSpeeds = new Float32Array(moteCount);
+for (let i = 0; i < moteCount; i++) {
+  motePositions[i * 3] = (Math.random() - 0.5) * 90;
+  motePositions[i * 3 + 1] = 0.6 + Math.random() * 9;
+  motePositions[i * 3 + 2] = (Math.random() - 0.5) * 90;
+  moteSpeeds[i] = 0.15 + Math.random() * 0.35;
+}
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+const motes = new THREE.Points(
+  moteGeo,
+  new THREE.PointsMaterial({
+    map: softDiscTexture,
+    color: 0xbcd8ff,
+    size: 0.28,
+    sizeAttenuation: true,
+    transparent: true,
+    opacity: 0.32,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: true,
+  })
+);
+scene.add(motes);
+let _lastMoteTick = 0;
 
 // NUTECH logo billboards (3D branding)
 const logoTexture = new THREE.TextureLoader().load(assetUrl("Logo-nutech.png"));
@@ -1655,7 +2583,7 @@ const targetPosition = new THREE.Vector3();
 // Update movement based on keyboard inputs (reuse scratch vectors to avoid GC churn)
 const _moveDir = new THREE.Vector3();
 const _moveUnit = new THREE.Vector3();
-const updateMovement = () => {
+const updateMovement = (dt = 0.016) => {
   if (
     (typeof isPuzzleModalOpen === "function" && isPuzzleModalOpen()) ||
     (typeof isTwistOverlayOpen === "function" && isTwistOverlayOpen()) ||
@@ -1675,11 +2603,15 @@ const updateMovement = () => {
   const sin = Math.sin(camera.rotation.y);
   const cos = Math.cos(camera.rotation.y);
   // Camera forward is -Z; yaw rotates (x, z) -> (x*cos + z*sin, -x*sin + z*cos)
+  // Frame-rate independence: scale distance and smoothing by elapsed time so
+  // 30 FPS, 60 FPS and 144 FPS laptops move at the same real-world speed.
+  const frameScale = Math.min(2.5, Math.max(0.25, dt * 60));
+  const frameSpeed = movementSpeed * frameScale;
   const applyMove = (localX, localZ) => {
     _moveDir.set(localX * cos + localZ * sin, 0, -localX * sin + localZ * cos);
     _moveUnit.copy(_moveDir).normalize();
-    const steps = Math.max(1, Math.ceil(movementSpeed / 0.55));
-    const stepLen = movementSpeed / steps;
+    const steps = Math.max(1, Math.ceil(frameSpeed / 0.55));
+    const stepLen = frameSpeed / steps;
     for (let i = 0; i < steps; i++) {
       if (checkCollisions(_moveUnit, stepLen)) return;
       targetPosition.addScaledVector(_moveUnit, stepLen);
@@ -1692,8 +2624,17 @@ const updateMovement = () => {
   if (left) applyMove(-1, 0);
   if (right) applyMove(1, 0);
 
-  camera.position.lerp(targetPosition, lerpFactor);
-  if (!isTeleporting) camera.position.y = 1.5; // keep eye height consistent
+  camera.position.lerp(targetPosition, 1 - Math.pow(1 - lerpFactor, frameScale));
+  if (!isTeleporting) {
+    // Subtle walking head-bob and breathing, kept tiny to avoid motion sickness.
+    if (walking) headBobTime += dt * 9.5;
+    const bob = walking ? Math.sin(headBobTime) * 0.028 : 0;
+    const sway = walking ? Math.cos(headBobTime * 0.5) * 0.008 : Math.sin(performance.now() * 0.0011) * 0.004;
+    camera.position.y = 1.5 + bob;
+    camera.rotation.z = sway;
+    camera.fov += ((walking ? 52 : 50) - camera.fov) * Math.min(1, dt * 4);
+    camera.updateProjectionMatrix();
+  }
 };
 
 // Add event listeners for keyboard
@@ -1718,40 +2659,120 @@ let _lastBillboardTick = 0;
 let _lastFrameTime = performance.now();
 let _frameAvgMs = 16.7;
 let _lastQualityChange = 0;
-const MAX_PIXEL_RATIO = renderer.getPixelRatio();
-const MIN_PIXEL_RATIO = 0.85;
+const MAX_PIXEL_RATIO = renderer ? renderer.getPixelRatio() : 1;
+const MIN_PIXEL_RATIO = 0.75;
+let headBobTime = 0;
 
-// Adaptive resolution: smoothly lowers render scale when frames get heavy.
+// Adaptive quality: lower render scale first, then shed expensive effects only
+// when frames remain slow, and restore them gently when performance recovers.
+let _slowSince = 0;
+let _fastSince = 0;
+let _reducedEffects = false;
+function setReducedEffects(reduced) {
+  _reducedEffects = reduced;
+  if (renderer) {
+    renderer.shadowMap.enabled = enableShadows && !reduced;
+    renderer.shadowMap.needsUpdate = true;
+  }
+}
 function updateAdaptiveQuality(now, frameMs) {
-  if (frameMs > 120) return; // ignore tab-switch / loading spikes
-  _frameAvgMs = _frameAvgMs * 0.92 + frameMs * 0.08;
+  if (!renderer) return;
+  if (frameMs > 1000) { _frameAvgMs = 16.7; return; } // ignore tab-switch / loading stalls
+  _frameAvgMs = _frameAvgMs * 0.9 + Math.min(frameMs, 200) * 0.1;
   if (now - _lastQualityChange < 2000) return;
   const ratio = renderer.getPixelRatio();
   if (_frameAvgMs > 30 && ratio > MIN_PIXEL_RATIO) {
-    renderer.setPixelRatio(Math.max(MIN_PIXEL_RATIO, ratio - 0.2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    applyRenderSize(Math.max(MIN_PIXEL_RATIO, +(ratio - 0.15).toFixed(2)));
     _frameAvgMs = 20;
     _lastQualityChange = now;
-  } else if (_frameAvgMs < 17 && ratio < MAX_PIXEL_RATIO) {
-    renderer.setPixelRatio(Math.min(MAX_PIXEL_RATIO, ratio + 0.15));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    return;
+  }
+  if (_frameAvgMs > 34 && ratio <= MIN_PIXEL_RATIO) {
+    if (!_slowSince) _slowSince = now;
+    else if (now - _slowSince > 4000 && !_reducedEffects) { setReducedEffects(true); _slowSince = 0; }
+  } else { _slowSince = 0; }
+  if (_reducedEffects && _frameAvgMs < 20) {
+    if (!_fastSince) _fastSince = now;
+    else if (now - _fastSince > 6000) { setReducedEffects(false); _fastSince = 0; }
+  } else { _fastSince = 0; }
+  if (_frameAvgMs < 17 && ratio < MAX_PIXEL_RATIO) {
+    applyRenderSize(Math.min(MAX_PIXEL_RATIO, +(ratio + 0.1).toFixed(2)));
     _lastQualityChange = now;
   }
 }
 
+let _shadowX = NaN;
+let _shadowZ = NaN;
+let _lastShadowUpdate = 0;
+let _rafId = 0;
 const animate = () => {
-  requestAnimationFrame(animate);
+  _rafId = requestAnimationFrame(animate);
+  if (document.hidden || webglFailed || webglContextLost) {
+    _lastFrameTime = performance.now();
+    return; // Suspend heavy work while the tab is hidden or WebGL is unavailable.
+  }
   const now = performance.now();
   const frameMs = now - _lastFrameTime;
-  updateAdaptiveQuality(now, frameMs);
+  if (renderer) updateAdaptiveQuality(now, frameMs);
   const dt = Math.min(0.05, Math.max(0, frameMs / 1000));
   _lastFrameTime = now;
 
+  if (mode2D) {
+    // 2D mode uses the same game state, timer, HUD and map with no 3D rendering.
+    if (now - _lastUiTick > 200) { update2DModeUI(); _lastUiTick = now; }
+    return;
+  }
+
   if (model1 && model2) myLOD(250, model1, model2);
+  if (campusRoadMesh && !roadDetailsBuilt) buildCampusRoadDetails();
+  // Keep shadow detail near the player, but only redraw the shadow map on movement.
+  if (enableShadows && renderer && renderer.shadowMap.enabled) {
+    const moved = Math.hypot(camera.position.x - _shadowX, camera.position.z - _shadowZ);
+    if (moved > 1.5 || now - _lastShadowUpdate > 400) {
+      _shadowX = camera.position.x;
+      _shadowZ = camera.position.z;
+      _lastShadowUpdate = now;
+      light.target.position.set(camera.position.x, 0, camera.position.z);
+      light.position.set(camera.position.x + 90, 160, camera.position.z - 70);
+      light.target.updateMatrixWorld();
+      renderer.shadowMap.needsUpdate = true;
+    }
+  }
   updateEmergencyLights(now);
+  updateStreetLampLights();
   updateGateGuard(now);
   updateCampusCat(now, dt);
   updateMinimap(now);
+
+  // Contact shadow + slow drifting motes follow the camera.
+  if (Math.hypot(camera.position.x - _lastShadowX, camera.position.z - _lastShadowZ) > 0.35) {
+    _lastShadowX = camera.position.x;
+    _lastShadowZ = camera.position.z;
+    _lastGroundY = sampleRoadSurfaceY(camera.position.x, camera.position.z,
+      roadNodes.length ? roadNodes[findNearestNode(camera.position)].pos.y : -1.7);
+  }
+  playerShadow.position.set(camera.position.x, _lastGroundY + 0.045, camera.position.z);
+  const shadowPulse = 1 - (camera.position.y - 1.5) * 0.08;
+  playerShadow.scale.setScalar(Math.max(0.75, shadowPulse));
+  if (now - _lastMoteTick > 50) {
+    const moteDt = Math.min(0.12, (now - _lastMoteTick) / 1000);
+    const px = camera.position.x, pz = camera.position.z;
+    const posAttr = moteGeo.attributes.position;
+    const arr = posAttr.array;
+    for (let i = 0; i < moteCount; i++) {
+      const k = i * 3;
+      arr[k] += moteSpeeds[i] * moteDt * 1.8;
+      arr[k + 1] += Math.sin(now * 0.0007 + i) * moteDt * 0.12;
+      if (arr[k] - px > 45) arr[k] -= 90;
+      if (arr[k] - px < -45) arr[k] += 90;
+      if (arr[k + 2] - pz > 45) arr[k + 2] -= 90;
+      if (arr[k + 2] - pz < -45) arr[k + 2] += 90;
+      if (arr[k + 1] > 10) arr[k + 1] = 0.6;
+      if (arr[k + 1] < 0.5) arr[k + 1] = 9;
+    }
+    posAttr.needsUpdate = true;
+    _lastMoteTick = now;
+  }
 
   // Keep foliage cards and signs facing the camera (~15fps is enough)
   if (now - _lastBillboardTick > 66) {
@@ -1795,7 +2816,7 @@ const animate = () => {
   } else if (walkSound.isPlaying) {
     walkSound.pause();
   }
-  updateMovement();
+  updateMovement(dt);
 
   // Marker animation is cheap; throttle raycasts/DOM prompt work.
   if (typeof updateObjectiveMarker === "function") updateObjectiveMarker();
@@ -1812,10 +2833,35 @@ const animate = () => {
     _lastUiTick = now;
   }
 
-  renderer.render(scene, camera);
+  if (renderer) renderer.render(scene, camera);
 };
 
 requestAnimationFrame(animate);
+
+// Suspend input and reset timing when the player leaves the tab, preventing
+// stuck keys and movement jumps on return.
+document.addEventListener("visibilitychange", () => {
+  _lastFrameTime = performance.now();
+  _frameAvgMs = 16.7;
+  _lastMoteTick = _lastBillboardTick = _lastUiTick = _lastMinimapTick = performance.now();
+  if (document.hidden) {
+    clearAllMovement();
+    Object.keys(keys).forEach((k) => { keys[k] = false; });
+    moveForward = moveBackward = false;
+    if (walkSound.isPlaying) walkSound.pause();
+  }
+});
+window.addEventListener("blur", () => {
+  clearAllMovement();
+  Object.keys(keys).forEach((k) => { keys[k] = false; });
+  moveForward = moveBackward = false;
+});
+
+// Watchdog: if any essential sub-asset stalls, never leave the player stuck on 0%.
+loadWatchdog = setTimeout(() => {
+  loadWatchdog = null;
+  if (!enterCampusReady && !webglFailed && !mode2D) revealEnterCampus(true);
+}, isLowPowerDevice ? 35000 : 22000);
 
 //my gsap stuff
 const tl = gsap.timeline({ defaults: { duration: 1 } });
@@ -2062,6 +3108,18 @@ function handleBuildingClick(buildingId, options = {}) {
     playSfx("wrong");
     // Re-point guidance to the actual objective.
     buildingId = current.id;
+  }
+
+  if (mode2D) {
+    const loc2d = locations.find((loc) => loc.id === buildingId);
+    const dest2d = document.getElementById("destination");
+    if (dest2d) {
+      dest2d.innerHTML = wasLocked
+        ? "2D Mode: Mission locked. Click the highlighted terminal for " + getPuzzleLocationName(current) + "."
+        : "2D Mode: Click the highlighted terminal for " + (loc2d ? loc2d.name : getPuzzleLocationName(current)) + ".";
+    }
+    update2DModeUI();
+    return;
   }
 
   t2.fromTo("#guideLine", { opacity: 0 }, { opacity: 1 });
@@ -2385,6 +3443,11 @@ function updateObjectiveDistanceUI() {
     el.classList.remove('near','far');
     return;
   }
+  if (mode2D) {
+    el.textContent = '2D Map Mode';
+    el.classList.remove('near','far');
+    return;
+  }
   const d = getDistanceToCurrentObjective();
   if (d == null) {
     el.textContent = 'Distance: --';
@@ -2691,17 +3754,34 @@ function createStageTerminal(puzzle) {
   screenTex.colorSpace = THREE.SRGBColorSpace;
   const screen = new THREE.Mesh(
     new THREE.PlaneGeometry(1.56, 1.06),
-    new THREE.MeshBasicMaterial({ map: screenTex, fog: false })
+    new THREE.MeshBasicMaterial({ map: screenTex, color: new THREE.Color(1.25, 1.25, 1.25), fog: false })
   );
   screen.position.set(0, 2.15, 0.11);
 
   const rim = new THREE.Mesh(
     new THREE.BoxGeometry(1.92, 1.42, 0.06),
-    new THREE.MeshBasicMaterial({ color: 0x7df2b2, transparent: true, opacity: 0.35, fog: false })
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 1.45, 0.95), transparent: true, opacity: 0.42, fog: false })
   );
   rim.position.set(0, 2.15, -0.02);
 
-  group.add(pedestal, frame, rim, screen);
+  const terminalGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: softDiscTexture,
+      color: 0x7df2b2,
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  terminalGlow.position.set(0, 2.15, -0.1);
+  terminalGlow.scale.set(3.4, 2.6, 1);
+
+  group.add(pedestal, frame, rim, terminalGlow, screen);
+  pedestal.castShadow = enableShadows;
+  pedestal.receiveShadow = enableShadows;
+  frame.castShadow = enableShadows;
   group.position.set(x, 0, z);
   // Screen plane faces local +Z; aim it back toward the road-side entrance.
   group.rotation.y = Math.atan2(entry.x - x, entry.z - z);
@@ -2797,6 +3877,7 @@ function clearObjectiveMarker() {
 let activeMarkerStage = null;
 const _terminalAnchor = new THREE.Vector3();
 function updateObjectiveMarker() {
+  if (mode2D) { update2DModeUI(); return; }
   const current = getCurrentPuzzle();
   if (!gameState.started || gameState.ended || !current) {
     clearObjectiveMarker();
@@ -2910,6 +3991,8 @@ function getBlockBounds(blockObj) {
 }
 
 // True only when the player is close to the active terminal AND has a clear line of sight.
+const _terminalRay = new THREE.Raycaster();
+_terminalRay.camera = camera; // Required for Sprite raycasting against stage terminal labels.
 function isTerminalInRange(blockObj) {
   if (!blockObj) return false;
   const box = getBlockBounds(blockObj);
@@ -2922,8 +4005,10 @@ function isTerminalInRange(blockObj) {
   const len = dir.length();
   if (len < 0.05) return true;
   dir.divideScalar(len);
-  const ray = new THREE.Raycaster(camera.position, dir, 0.1, len + 2);
-  const hit = firstVisibleHit(ray.intersectObjects([blockObj], true));
+  _terminalRay.set(camera.position, dir);
+  _terminalRay.near = 0.1;
+  _terminalRay.far = len + 2;
+  const hit = firstVisibleHit(_terminalRay.intersectObjects([blockObj], true));
   if (!hit) return false;
   // Ensure no other building/object is closer along the sight line (spatial grid query).
   const candidates = getCollisionCandidates(
@@ -2932,7 +4017,7 @@ function isTerminalInRange(blockObj) {
     Math.min(camera.position.z, closest.z) - 2,
     Math.max(camera.position.z, closest.z) + 2
   );
-  const occluder = firstVisibleHit(ray.intersectObjects(candidates, false));
+  const occluder = firstVisibleHit(_terminalRay.intersectObjects(candidates, false));
   if (occluder && occluder.distance < hit.distance - 0.6) {
     let o = occluder.object;
     while (o) {
@@ -2944,7 +4029,33 @@ function isTerminalInRange(blockObj) {
   return true;
 }
 
+// 2D fallback keeps the identical mission state: highlight the active hotspot
+// and offer the same investigation prompt without any 3D rendering.
+function update2DModeUI() {
+  const current = gameState.started && !gameState.ended ? getCurrentPuzzle() : null;
+  const prompt = document.getElementById('interactPrompt');
+  document.querySelectorAll('.hotspot').forEach((hs) => {
+    const target = HOTSPOT_TARGETS[hs.dataset.building];
+    const id = typeof target === 'string' ? target : null;
+    const puzzle = id ? puzzles.find(p => p.id === id) : null;
+    hs.classList.toggle('active-mission', !!(current && puzzle && puzzle.id === current.id));
+    hs.classList.toggle('solved-mission', !!(puzzle && gameState.solved.has(puzzle.id)));
+  });
+  if (prompt) {
+    if (!current || isPuzzleModalOpen() || isTwistOverlayOpen() || isPauseMenuOpen()) {
+      prompt.style.display = 'none';
+      prompt.textContent = '';
+    } else {
+      const html = '<span class="keycap">E</span> INVESTIGATE &mdash; Stage ' + current.stage +
+        ': ' + getPuzzleLocationName(current) + ' (click highlighted terminal on 2D map)';
+      if (lastInteractPrompt !== html) { prompt.innerHTML = html; lastInteractPrompt = html; }
+      prompt.style.display = 'block';
+    }
+  }
+}
+
 function updateInteractionPrompt() {
+  if (mode2D) { update2DModeUI(); return; }
   const prompt = document.getElementById('interactPrompt');
   if (!prompt) return;
   if (!gameState.started || gameState.ended || isPuzzleModalOpen() || isTwistOverlayOpen() || isPauseMenuOpen()) {
@@ -2981,7 +4092,8 @@ function updateInteractionPrompt() {
 
   if (canInteract) {
     interactableBlockKey = current.blockKey;
-    const html = '<span class="keycap">E</span> / Click: Open Stage ' + current.stage + ' terminal (' + getPuzzleLocationName(current) + ')';
+    const html = '<span class="keycap">E</span> INVESTIGATE &mdash; Stage ' + current.stage +
+      ': ' + getPuzzleLocationName(current) + ' (or click terminal)';
     if (lastInteractPrompt !== html) {
       prompt.innerHTML = html;
       lastInteractPrompt = html;
@@ -2998,6 +4110,7 @@ function tryInteract() {
   if (!gameState.started || gameState.ended || isPuzzleModalOpen() || isTwistOverlayOpen() || isPauseMenuOpen()) return false;
   const current = getCurrentPuzzle();
   if (!current) return false;
+  if (mode2D) { openPuzzleForBlock(current.blockKey); return true; }
 
   // Active stage terminal takes priority over generic building info blocks.
   updateInteractionPrompt();
@@ -4304,8 +5417,9 @@ function updateCampusCat(now, dt) {
       const step = Math.min(dist, r.speed * dt);
       catRoot.position.x += (dx / dist) * step;
       catRoot.position.z += (dz / dist) * step;
-      // Follow the slight road dip so paws and contact shadow stay grounded.
-      const groundY = roadNodes[findNearestNode(catRoot.position)].pos.y;
+      // Follow the road/ground surface so paws and contact shadow stay grounded.
+      const groundY = sampleRoadSurfaceY(catRoot.position.x, catRoot.position.z,
+        roadNodes[findNearestNode(catRoot.position)].pos.y);
       catRoot.position.y += (groundY - catRoot.position.y) * Math.min(1, dt * 5);
       r.gait = (r.gait + dt * (1.8 + r.speed * 0.75)) % 1;
     }
@@ -4352,6 +5466,7 @@ function updateCampusCat(now, dt) {
 createCampusCat();
 
 function drawPathToDestination(destinationId) {
+  if (mode2D) return;
   clearPath();
   const entry = getEntranceForBuilding(destinationId);
   if (!entry) return;
@@ -4403,7 +5518,10 @@ document.getElementById("feedbackBtn").addEventListener("click", () => {
 
 //deleting this
 
+let mapHotspotsBound = false;
 function showMap() {
+  if (mapHotspotsBound) return;
+  mapHotspotsBound = true;
   document.querySelectorAll(".hotspot").forEach((hotspot) => {
     hotspot.addEventListener("click", (e) => {
       const buildingName = e.target.dataset.building;
@@ -4413,6 +5531,26 @@ function showMap() {
 }
 
 function showBuildingInfo(buildingName) {
+  // In 2D fallback mode the map hotspots are the mission terminals.
+  if (mode2D) {
+    const target = HOTSPOT_TARGETS[buildingName];
+    const id = typeof target === 'string' ? target : null;
+    const puzzle = id ? puzzles.find(p => p.id === id) : null;
+    if (puzzle && gameState.started && !gameState.ended) {
+      const current = getCurrentPuzzle();
+      if (puzzle.id === current?.id || gameState.solved.has(puzzle.id)) {
+        openPuzzleForBlock(puzzle.blockKey);
+        return;
+      }
+      showAlert('Locked. Current objective: ' + (current ? getPuzzleLocationName(current) : 'mission complete'), 'warning', 3000);
+      playSfx('wrong');
+      return;
+    }
+    if (puzzle && !gameState.started) {
+      showAlert('Read the briefing and press START MISSION to begin.', 'info', 3500);
+      return;
+    }
+  }
   const infoPanel = document.getElementById("building-info");
   const buildingData = {
     "main-gate": {
@@ -4498,6 +5636,7 @@ function showBuildingInfo(buildingName) {
   };
 
   const building = buildingData[buildingName];
+  if (!building || !infoPanel) return;
   infoPanel.innerHTML = `
     <h4>${building.name}</h4>
     <p>${building.description}</p>
@@ -4505,23 +5644,13 @@ function showBuildingInfo(buildingName) {
 }
 showMap();
 
-// Function to handle model loading errors
+// Function to handle model loading errors (delegates to the shared fallback UI)
 function handleModelLoadError() {
-  // Hide loading screen
-  document.getElementById("firstLoad").style.display = "none";
-  // Show error message
-  document.getElementById("fallbackError").style.display = "block";
-  // Show 2D map as fallback
-  document.getElementById("Mainmap").style.display = "block";
+  showFallbackError("The 3D campus could not be loaded. You can still play the full mission on the 2D campus map.");
 }
 
 document.getElementById("showBackupMap").addEventListener("click", () => {
-  document.getElementById("Mainmap").style.display = "block";
-  document.getElementById("Mainmap").style.zIndex = "1000";
-  document.getElementById("fallbackError").style.display = "none";
-  document.getElementById("Mainmap").style.backgroundColor = "black";
-  document.getElementById("hide2").style.display = "none";
-  renderFullCampusMap();
+  enter2DMode();
 });
 
 // ===========================================================================
