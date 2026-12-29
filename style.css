@@ -907,17 +907,18 @@ nav { align-items: center; gap: 12px; }
   left: 16px;
   z-index: 4;
   display: flex;
-  align-items: center;
-  gap: 14px;
-  background: rgba(6, 12, 20, 0.82);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: min(470px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  background: rgba(6, 12, 20, 0.86);
   border: 1px solid rgba(255,255,255,0.14);
   border-left: 4px solid var(--nutech-green-2);
   padding: 10px 14px;
   border-radius: 10px;
   /* No backdrop-filter over the WebGL canvas: it forces a per-frame GPU readback. */
   box-shadow: 0 8px 24px rgba(0,0,0,0.35);
-  flex-wrap: wrap;
-  max-width: calc(100vw - 120px);
 }
 .hud-brand { display:flex; align-items:center; gap:8px; padding-right:10px; border-right:1px solid rgba(255,255,255,0.15); }
 .hud-logo { width:28px; height:28px; object-fit:contain; background:#fff; border-radius:4px; padding:1px; }
@@ -1097,13 +1098,6 @@ nav { align-items: center; gap: 12px; }
    BREACHQUEST MISSION HUD, EVIDENCE,
    INTERACTION & TWIST UI
    =========================== */
-#missionHUD {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  width: min(470px, calc(100vw - 32px));
-  max-width: calc(100vw - 32px);
-}
 .hud-top {
   display: flex;
   align-items: center;
@@ -1142,7 +1136,6 @@ nav { align-items: center; gap: 12px; }
   padding-top: 8px;
 }
 .objective-row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.hud-distance { color:#9fe3bf; font-size:0.72rem; font-weight:700; white-space:nowrap; }
 .hud-objective {
   color: #e7f3ec;
   font-size: 0.82rem;
@@ -1169,8 +1162,11 @@ nav { align-items: center; gap: 12px; }
   gap: 5px;
   margin: 0;
   padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
 }
 .evidence-subtitle { color:#8ea3b6; font-weight:600; letter-spacing:0; text-transform:none; margin-left:6px; font-size:0.68rem; }
+.evidence-help { color:#9fb0c3; font-size:0.7rem; line-height:1.45; margin: -2px 0 8px; }
 .evidence-item {
   display: flex;
   align-items: center;
@@ -1329,6 +1325,74 @@ nav { align-items: center; gap: 12px; }
 .attempts-text { color:#9fb0c3; font-size:0.78rem; font-weight:700; white-space:nowrap; }
 .format-text { margin-top:10px; color:#ffdca8; font-size:0.8rem; line-height:1.45; min-height: 1.2em; }
 .feedback.success { white-space: pre-line; }
+
+/* Interactive puzzle UI */
+.puzzle-interaction { margin: 12px 0 8px; padding: 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(125,242,178,0.16); border-radius: 10px; }
+.pui-label { color:#9fe3bf; font-size:0.74rem; font-weight:800; letter-spacing:0.8px; text-transform:uppercase; margin-bottom:8px; }
+.pui-note { color:#b8cad8; font-size:0.8rem; line-height:1.45; margin-top:8px; }
+.pui-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px; }
+.pui-choice-grid { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; margin-bottom:10px; }
+.pui-choice { text-align:left; background: rgba(255,255,255,0.04) !important; border:1px solid rgba(255,255,255,0.12) !important; color:#eaf5ef !important; padding:10px !important; border-radius:10px; cursor:pointer; min-height:56px; }
+.pui-choice:hover { background: rgba(125,242,178,0.08) !important; border-color: rgba(125,242,178,0.35) !important; }
+.pui-choice.selected { background: rgba(125,242,178,0.14) !important; border-color: #7df2b2 !important; box-shadow: 0 0 0 1px rgba(125,242,178,0.35) inset; }
+.pui-choice-title { display:block; font-weight:800; font-size:0.86rem; color:#fff; margin-bottom:4px; }
+.pui-choice-sub { display:block; font-size:0.72rem; color:#b7c8d7; line-height:1.35; }
+.pui-checklist { display:flex; flex-direction:column; gap:8px; }
+.pui-check { display:flex; gap:8px; align-items:flex-start; color:#dbe7f3; font-size:0.82rem; line-height:1.4; }
+.pui-check input { margin-top:2px; accent-color:#52d18f; }
+.pui-caesar { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+.pui-caesar-col { min-width:54px; padding:10px 8px; border-radius:10px; background:#07131d; border:1px solid rgba(125,242,178,0.18); text-align:center; }
+.pui-caesar-cipher { display:block; color:#ffd38a; font-weight:900; font-size:1.1rem; font-family: Consolas, monospace; }
+.pui-caesar-arrow { display:block; color:#8ea3b6; font-size:0.68rem; margin:6px 0; }
+.pui-caesar-plain { display:block; color:#7df2b2; font-weight:900; font-size:1.1rem; font-family: Consolas, monospace; }
+.pui-inline-btn { width:auto; margin:0; }
+.pui-inline-btn.danger { border-color: rgba(255,120,120,0.4) !important; color:#ffd6d6 !important; }
+.pui-hash-list { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; }
+.pui-hash { text-align:left; background: rgba(255,255,255,0.04) !important; border:1px solid rgba(255,255,255,0.12) !important; color:#fff !important; padding:10px !important; border-radius:10px; cursor:pointer; }
+.pui-hash.selected { border-color:#7df2b2 !important; background: rgba(125,242,178,0.12) !important; }
+.pui-hash.match { box-shadow: 0 0 0 1px rgba(125,242,178,0.35) inset; }
+.pui-hash-file { display:block; font-weight:800; margin-bottom:4px; }
+.pui-hash-value { display:block; font-family: Consolas, monospace; color:#ffdca8; font-size:0.8rem; margin-bottom:4px; }
+.pui-hash-status { display:block; color:#b8cad8; font-size:0.72rem; }
+.pui-sql-line { background:#050b12; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px; margin-bottom:10px; overflow-x:auto; }
+.pui-sql-k { color:#7df2b2; font-weight:800; font-size:0.72rem; margin-right:8px; }
+.pui-sql code { color:#dff7ea; font-family: Consolas, monospace; font-size:0.8rem; white-space:pre-wrap; }
+.pui-firewall { display:flex; flex-direction:column; gap:8px; }
+.pui-port { display:flex; gap:10px; align-items:flex-start; padding:10px; border-radius:10px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); cursor:pointer; }
+.pui-port.selected { border-color:#7df2b2; background: rgba(125,242,178,0.1); }
+.pui-port input { margin-top:3px; accent-color:#52d18f; }
+.pui-port-main { display:block; color:#fff; font-size:0.86rem; }
+.pui-port-sub { display:block; color:#b8cad8; font-size:0.72rem; margin-top:2px; }
+@media screen and (max-width: 700px) {
+  .pui-choice-grid, .pui-hash-list { grid-template-columns: 1fr; }
+  .pui-caesar-col { min-width:46px; flex:1; }
+}
+
+/* Readability / accessibility */
+button:focus-visible, input:focus-visible, [role="button"]:focus-visible, .hotspot:focus-visible {
+  outline: 2px solid #7df2b2;
+  outline-offset: 2px;
+}
+.hud-mini-btn, .primary-btn, .ghost-btn, .modal-close { min-height: 40px; }
+.teleport button {
+  background: linear-gradient(180deg, #159456, #0b6b3a) !important;
+  border: 1px solid rgba(125, 242, 178, 0.45);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 0.92rem;
+  font-weight: 800;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.35);
+}
+.interact-prompt { line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 /* Sidebar active mission marker */
 .sideBar ul li.active-mission,

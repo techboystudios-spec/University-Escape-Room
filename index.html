@@ -66,8 +66,8 @@
           <div class="hud-item"><span class="hud-label">Score</span><span id="hudScore" class="hud-value">0</span></div>
         </div>
         <div class="hud-actions">
-          <button id="pauseBtn" class="hud-mini-btn" type="button" aria-expanded="false" aria-controls="pauseMenu"><i class="fa-solid fa-pause"></i> Pause</button>
-          <button id="evidenceToggle" class="hud-mini-btn" type="button" aria-expanded="false" aria-controls="evidencePanel"><i class="fa-solid fa-folder-open"></i> Evidence</button>
+          <button id="pauseBtn" class="hud-mini-btn" type="button" aria-expanded="false" aria-controls="pauseMenu" title="Pause (Esc)"><i class="fa-solid fa-pause"></i> Pause</button>
+          <button id="evidenceToggle" class="hud-mini-btn" type="button" aria-expanded="false" aria-controls="evidencePanel" title="Open evidence board"><i class="fa-solid fa-folder-open"></i> Evidence</button>
         </div>
       </div>
       <div class="hud-objective-wrap">
@@ -79,6 +79,7 @@
       </div>
       <div id="evidencePanel" class="evidence-panel" style="display:none;">
         <p class="evidence-title">Evidence Board <span class="evidence-subtitle">(click unlocked evidence to review)</span></p>
+        <p class="evidence-help">Tip: Follow the red marker. Press <b>E</b> near a glowing terminal to investigate.</p>
         <ul id="evidenceList" class="evidence-list">
           <li data-evidence="1" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 1: Phishing log (Fountain Block)</span><span class="ev-action">LOCKED</span></li>
           <li data-evidence="2" class="evidence-item locked" role="button" tabindex="0"><span class="ev-dot"></span><span class="ev-text">Stage 2: Caesar note (General Library)</span><span class="ev-action">LOCKED</span></li>
@@ -164,10 +165,10 @@
       </div>
     </div>
 
-    <div id="unMute" class="sound">
+    <div id="unMute" class="sound" title="Ambience off - click to enable">
       <button aria-label="Enable ambience"><i class="fa-solid fa-volume-xmark"></i></button>
     </div>
-    <div id="mute" class="sound">
+    <div id="mute" class="sound" title="Ambience on - click to mute">
       <button aria-label="Disable ambience"><i class="fa-solid fa-headphones"></i></button>
     </div>
 
@@ -176,7 +177,7 @@
     </div>
 
     <div class="teleport">
-      <button id="teleportBtn" style="display: none">Jump</button>
+      <button id="teleportBtn" style="display: none" title="Jump to current objective entrance">Jump to Objective</button>
     </div>
 
     <div id="controls">
@@ -204,6 +205,7 @@
           <span id="puzzleAttempts" class="attempts-text">Attempts: 0</span>
         </div>
         <p id="puzzleHint" class="hint-text" style="display:none;"></p>
+        <div id="puzzleInteraction" class="puzzle-interaction" aria-label="Puzzle interaction"></div>
         <label class="answer-label" for="puzzleAnswer">Your answer</label>
         <input id="puzzleAnswer" class="answer-input" type="text" autocomplete="off" placeholder="Type answer here..." />
         <p id="puzzleFeedback" class="feedback"></p>
@@ -259,7 +261,7 @@
         <div class="hotspot" data-building="sug-B" id="sug-B" ></div>
 
         <span id="hide2">x</span>
-        <div id="building-info" class="info-panel">Click on hotspots to get information</div>
+        <div id="building-info" class="info-panel">Mission Map: Click the glowing/red objective hotspot to investigate the active stage terminal.</div>
       </div>
   </div>
 

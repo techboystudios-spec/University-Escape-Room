@@ -147,6 +147,7 @@ function enter2DMode() {
   }
   const minimap = document.getElementById("Minimap");
   if (minimap) minimap.style.display = "none";
+  if (typeof clearPath === "function") clearPath();
   renderFullCampusMap();
   updateHUD();
 }
@@ -2314,6 +2315,9 @@ let previousMousePosition = { x: 0, y: 0 };
 
 // Mouse events
 const onMouseDown = (event) => {
+  // Only begin a camera drag from the 3D canvas, never from HUD buttons,
+  // the minimap, search results or overlay controls.
+  if (event.target && event.target.id !== "webgl") return;
   if (isTypingTarget(event.target) || isPuzzleModalOpen() || isTwistOverlayOpen() || isPauseMenuOpen() || gameState.paused) return;
   isMouseDown = true;
   previousMousePosition = { x: event.clientX, y: event.clientY };
@@ -2352,6 +2356,12 @@ let touchStartPosition = { x: 0, y: 0 };
 
 // Touch event handlers
 const onTouchStart = (event) => {
+  // Only touches that begin on the 3D canvas rotate the camera; HUD buttons,
+  // the minimap and on-screen movement pads keep their own touch behavior.
+  if (!event.touches || !event.touches[0] || event.target.id !== "webgl") {
+    isTouching = false;
+    return;
+  }
   isTouching = true;
   // Record initial touch position
   touchStartPosition.x = event.touches[0].clientX;
@@ -3279,8 +3289,245 @@ let sfxVolume = 0.35;
 let audioCtx = null;
 let lastHudSecond = null;
 
+// Interactive puzzle UI state (per active stage). This is UI-only; validation
+// still uses the same puzzle.validate(...) and gameState as the source of truth.
+let puzzleUi = { stage: null, selected: null, evidence: {}, hashSelection: null, logs: {}, port: null };
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function syncPuzzleAnswerInput(value) {
+  const input = document.getElementById('puzzleAnswer');
+  if (!input) return;
+  input.value = value || '';
+}
+
+const PUZZLE_UI = {
+  fountainBoardBlock: {
+    type: 'phishing',
+    options: [
+      { value: 'SPEARPHISHING', label: 'Spear-Phishing', sub: 'Spoofed sender + urgent credential lure' },
+      { value: 'BRUTEFORCE', label: 'Brute Force', sub: 'Repeated password guessing attempts' },
+      { value: 'DDoS', label: 'DDoS', sub: 'Traffic flood to disrupt service' },
+    ],
+    checklist: [
+      { id: 'spoofed', label: 'Sender domain is spoofed (not @nutech.edu.pk)' },
+      { id: 'urgency', label: 'Message uses urgency / pressure' },
+      { id: 'harvest', label: 'Credentials were entered into a fake link' },
+    ],
+  },
+  libraryBlock: {
+    type: 'caesar',
+    cipher: 'QXWHFK',
+    shift: 3,
+  },
+  BpBlock: {
+    type: 'hash',
+    files: [
+      { label: 'File A', hash: '8b21', status: 'Altered copy (size changed)' },
+      { label: 'File B', hash: 'a9f4', status: 'Registrar original (signed)' },
+      { label: 'File C', hash: '7c09', status: 'Unknown copy' },
+    ],
+  },
+  lab1Block: {
+    type: 'sql',
+    options: ["' OR '1'='1", "'; DROP TABLE users; --", "admin123"],
+  },
+  Fb1Block: {
+    type: 'firewall',
+    ports: [
+      { port: '22', service: 'SSH', risk: 'Admin access' },
+      { port: '443', service: 'HTTPS', risk: 'Encrypted exfiltration tunnel' },
+      { port: '53', service: 'DNS', risk: 'Name lookup' },
+      { port: '8080', service: 'Alt HTTP', risk: 'Dev service' },
+    ],
+  },
+  // Backward-compatible alias (older builds used CsBlock key for Stage 5 UI)
+  CsBlock: {
+    type: 'firewall',
+    ports: [
+      { port: '22', service: 'SSH', risk: 'Admin access' },
+      { port: '443', service: 'HTTPS', risk: 'Encrypted exfiltration tunnel' },
+      { port: '53', service: 'DNS', risk: 'Name lookup' },
+      { port: '8080', service: 'Alt HTTP', risk: 'Dev service' },
+    ],
+  },
+};
+
+function resetPuzzleUi(stage) {
+  puzzleUi = { stage, selected: null, evidence: {}, hashSelection: null, logs: {}, port: null };
+}
+
+function renderPuzzleInteraction(puzzle, solved) {
+  const host = document.getElementById('puzzleInteraction');
+  const input = document.getElementById('puzzleAnswer');
+  if (!host) return;
+  const cfg = PUZZLE_UI[puzzle.blockKey];
+  if (!cfg) {
+    host.innerHTML = '';
+    if (input) { input.readOnly = false; input.style.display = ''; }
+    return;
+  }
+  if (puzzleUi.stage !== puzzle.stage) resetPuzzleUi(puzzle.stage);
+  if (solved) {
+    puzzleUi.selected = puzzle.answer;
+    if (cfg.type === 'hash') puzzleUi.hashSelection = String(puzzle.answer).toLowerCase();
+    if (cfg.type === 'firewall') puzzleUi.port = String(puzzle.answer);
+  }
+  const disabled = solved ? 'disabled' : '';
+
+  if (cfg.type === 'phishing') {
+    host.innerHTML = `
+      <p class="pui-label">Select the attack type</p>
+      <div class="pui-choice-grid">
+        ${cfg.options.map(o => `
+          <button type="button" class="pui-choice ${puzzleUi.selected === o.value ? 'selected' : ''}" data-action="phish-choice" data-value="${escapeHtml(o.value)}" ${disabled}>
+            <span class="pui-choice-title">${escapeHtml(o.label)}</span>
+            <span class="pui-choice-sub">${escapeHtml(o.sub)}</span>
+          </button>`).join('')}
+      </div>
+      <p class="pui-label">Evidence checklist (investigation notes)</p>
+      <div class="pui-checklist">
+        ${cfg.checklist.map(c => `
+          <label class="pui-check"><input type="checkbox" data-action="phish-evidence" data-id="${escapeHtml(c.id)}" ${puzzleUi.evidence[c.id] ? 'checked' : ''} ${disabled}> <span>${escapeHtml(c.label)}</span></label>`).join('')}
+      </div>`;
+    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from investigation panel'; }
+    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : ''));
+  } else if (cfg.type === 'caesar') {
+    const letters = cfg.cipher.split('');
+    const dec = letters.map(ch => {
+      const code = ch.charCodeAt(0);
+      if (code < 65 || code > 90) return ch;
+      return String.fromCharCode(((code - 65 - cfg.shift + 26) % 26) + 65);
+    }).join('');
+    host.innerHTML = `
+      <p class="pui-label">Caesar decoder wheel (shift -${cfg.shift})</p>
+      <div class="pui-caesar">
+        ${letters.map((ch, i) => `
+          <div class="pui-caesar-col">
+            <span class="pui-caesar-cipher">${escapeHtml(ch)}</span>
+            <span class="pui-caesar-arrow">↓ -${cfg.shift}</span>
+            <span class="pui-caesar-plain">${escapeHtml(dec[i])}</span>
+          </div>`).join('')}
+      </div>
+      <div class="pui-row">
+        <button type="button" class="ghost-btn pui-inline-btn" data-action="apply-caesar" ${disabled}><i class="fa-solid fa-wand-magic-sparkles"></i> Apply decoded result</button>
+        <span class="pui-note">Decoded result: <b>${escapeHtml(dec)}</b></span>
+      </div>`;
+    if (input) { input.readOnly = false; input.style.display = ''; input.placeholder = 'Decode and enter the passphrase'; }
+    if (puzzleUi.selected) syncPuzzleAnswerInput(puzzleUi.selected);
+    else if (solved) syncPuzzleAnswerInput(puzzle.answer);
+  } else if (cfg.type === 'hash') {
+    host.innerHTML = `
+      <p class="pui-label">Compare file hashes and select the authentic record</p>
+      <div class="pui-hash-list">
+        ${cfg.files.map(f => {
+          const isMatch = f.hash.toLowerCase() === String(puzzle.answer).toLowerCase();
+          const selected = (puzzleUi.hashSelection || '').toLowerCase() === f.hash.toLowerCase();
+          return `
+          <button type="button" class="pui-hash ${selected ? 'selected' : ''} ${solved && isMatch ? 'match' : ''}" data-action="hash-select" data-hash="${escapeHtml(f.hash)}" ${disabled}>
+            <span class="pui-hash-file">${escapeHtml(f.label)}</span>
+            <span class="pui-hash-value">SHA-256 prefix: ${escapeHtml(f.hash.toUpperCase())}</span>
+            <span class="pui-hash-status">${escapeHtml(f.status)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      <p class="pui-note">Target authentic hash prefix: <b>${escapeHtml(String(puzzle.answer).toUpperCase())}</b> (from evidence log)</p>`;
+    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from hash comparison'; }
+    syncPuzzleAnswerInput(puzzleUi.hashSelection ? puzzleUi.hashSelection.toUpperCase() : (solved ? puzzle.answer : ''));
+  } else if (cfg.type === 'sql') {
+    host.innerHTML = `
+      <p class="pui-label">SQL login console (simulation) — choose a payload</p>
+      <div class="pui-sql">
+        <div class="pui-sql-line"><span class="pui-sql-k">QUERY</span><code>SELECT * FROM users WHERE user='admin' AND pass='<span id="puiSqlPass">${escapeHtml(puzzleUi.selected || '...')}</span>';</code></div>
+        <div class="pui-choice-grid">
+          ${cfg.options.map(o => `
+            <button type="button" class="pui-choice ${puzzleUi.selected === o ? 'selected' : ''}" data-action="sql-choice" data-value="${escapeHtml(o)}" ${disabled}>
+              <span class="pui-choice-title"><code>${escapeHtml(o)}</code></span>
+              <span class="pui-choice-sub">${o.includes("OR '1'='1") ? 'Boolean tautology injection' : (o.includes('DROP') ? 'Destructive payload (not login bypass)' : 'Normal credential guess')}</span>
+            </button>`).join('')}
+        </div>
+        <p class="pui-note">Pick the payload that makes the WHERE clause always true.</p>
+      </div>`;
+    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from SQL console'; }
+    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : ''));
+  } else if (cfg.type === 'firewall') {
+    host.innerHTML = `
+      <p class="pui-label">Firewall rule panel — select the port to block</p>
+      <div class="pui-firewall">
+        ${cfg.ports.map(p => `
+          <label class="pui-port ${puzzleUi.port === p.port ? 'selected' : ''}">
+            <input type="radio" name="fwPort" data-action="port-choice" data-port="${escapeHtml(p.port)}" ${puzzleUi.port === p.port ? 'checked' : ''} ${disabled}>
+            <span class="pui-port-main"><b>${escapeHtml(p.port)}</b> / ${escapeHtml(p.service)}</span>
+            <span class="pui-port-sub">${escapeHtml(p.risk)}</span>
+          </label>`).join('')}
+      </div>
+      <div class="pui-row">
+        <button type="button" class="ghost-btn pui-inline-btn danger" data-action="apply-port" ${disabled}><i class="fa-solid fa-shield-halved"></i> Apply block rule</button>
+        <span class="pui-note">Target: rogue upload over HTTPS.</span>
+      </div>`;
+    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from firewall panel'; }
+    syncPuzzleAnswerInput(puzzleUi.port || (solved ? String(puzzle.answer) : ''));
+  }
+}
+
+function handlePuzzleInteractionClick(e) {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const modal = document.getElementById('puzzleModal');
+  if (!modal || modal.style.display === 'none' || modal.dataset.review === 'true') return;
+  const blockKey = modal.dataset.blockKey;
+  const puzzle = blockKey ? puzzleForBlock(blockKey) : getCurrentPuzzle();
+  if (!puzzle || gameState.solved.has(puzzle.id)) return;
+  const action = el.dataset.action;
+
+  if (action === 'phish-choice') {
+    puzzleUi.selected = el.dataset.value;
+    syncPuzzleAnswerInput(puzzleUi.selected);
+    renderPuzzleInteraction(puzzle, false);
+  } else if (action === 'apply-caesar') {
+    puzzleUi.selected = 'NUTECH';
+    syncPuzzleAnswerInput('NUTECH');
+    renderPuzzleInteraction(puzzle, false);
+  } else if (action === 'hash-select') {
+    puzzleUi.hashSelection = el.dataset.hash;
+    syncPuzzleAnswerInput(String(el.dataset.hash).toUpperCase());
+    renderPuzzleInteraction(puzzle, false);
+  } else if (action === 'sql-choice') {
+    puzzleUi.selected = el.dataset.value;
+    syncPuzzleAnswerInput(puzzleUi.selected);
+    renderPuzzleInteraction(puzzle, false);
+  } else if (action === 'apply-port') {
+    if (puzzleUi.port) { syncPuzzleAnswerInput(puzzleUi.port); }
+    renderPuzzleInteraction(puzzle, false);
+  }
+}
+
+function handlePuzzleInteractionChange(e) {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const modal = document.getElementById('puzzleModal');
+  if (!modal || modal.style.display === 'none' || modal.dataset.review === 'true') return;
+  const blockKey = modal.dataset.blockKey;
+  const puzzle = blockKey ? puzzleForBlock(blockKey) : getCurrentPuzzle();
+  if (!puzzle || gameState.solved.has(puzzle.id)) return;
+  const action = el.dataset.action;
+  if (action === 'phish-evidence') {
+    puzzleUi.evidence[el.dataset.id] = !!el.checked;
+  } else if (action === 'port-choice') {
+    puzzleUi.port = el.dataset.port;
+    syncPuzzleAnswerInput(puzzleUi.port);
+    renderPuzzleInteraction(puzzle, false);
+  }
+}
+
 const puzzles = [
-  {
+  { 
     stage: 1,
     id: "build1",
     blockKey: "fountainBoardBlock",
@@ -3659,6 +3906,7 @@ function hideTwistOverlay() {
 }
 
 let objectiveBeam = null;
+let objectiveApproach = null;
 let objectiveLight = null;
 let objectiveLabel = null;
 let terminalBeacon = null;
@@ -3741,15 +3989,20 @@ function createStageTerminal(puzzle) {
   ctx.lineWidth = 8;
   ctx.strokeRect(8, 8, 496, 304);
   ctx.fillStyle = '#7df2b2';
-  ctx.font = 'bold 30px monospace';
-  ctx.fillText('NUTECH SOC // STAGE ' + puzzle.stage, 28, 62);
-  ctx.font = '24px monospace';
+  ctx.font = 'bold 28px monospace';
+  ctx.fillText('NUTECH SOC // STAGE ' + puzzle.stage, 28, 56);
+  ctx.fillStyle = '#9fd6ff';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText((getPuzzleLocationName(puzzle) || 'CAMPUS TERMINAL').toUpperCase().slice(0, 34), 28, 90);
+  ctx.font = '22px monospace';
   ctx.fillStyle = '#b8f5d4';
-  ctx.fillText('TERMINAL ONLINE', 28, 125);
-  ctx.fillText('EVIDENCE LOG READY', 28, 165);
+  ctx.fillText('STATUS: TERMINAL ONLINE', 28, 140);
+  ctx.fillText('EVIDENCE LOG: READY', 28, 176);
   ctx.fillStyle = '#ffd38a';
   ctx.font = 'bold 26px monospace';
-  ctx.fillText('> PRESS [E] TO OPEN', 28, 245);
+  ctx.fillText('> PRESS [E] TO INVESTIGATE', 28, 250);
+  ctx.fillStyle = 'rgba(125,242,178,0.12)';
+  ctx.fillRect(28, 272, 456, 10);
   const screenTex = new THREE.CanvasTexture(canvas);
   screenTex.colorSpace = THREE.SRGBColorSpace;
   const screen = new THREE.Mesh(
@@ -3818,6 +4071,21 @@ function ensureObjectiveMarker() {
   objectiveBeam.name = 'objectiveBeam';
   scene.add(objectiveBeam);
 
+  // Short glowing connector from the road-side objective marker to the exact
+  // terminal the player must interact with (the terminal sits a few metres
+  // inside the building entrance, past where the red route ribbon ends).
+  objectiveApproach = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      color: 0x7df2b2, transparent: true, opacity: 0.55,
+      depthWrite: false, fog: false,
+    })
+  );
+  objectiveApproach.name = 'objectiveApproach';
+  objectiveApproach.renderOrder = 2;
+  objectiveApproach.visible = false;
+  scene.add(objectiveApproach);
+
   objectiveLight = new THREE.PointLight(0x7df2b2, 2.5, 30, 1.5);
   scene.add(objectiveLight);
 
@@ -3838,11 +4106,33 @@ function ensureObjectiveMarker() {
   scene.add(terminalBeacon);
 }
 
+const _approachFrom = new THREE.Vector3();
+const _approachTo = new THREE.Vector3();
+function updateObjectiveApproach(entry, puzzle) {
+  if (!objectiveApproach) return;
+  const blockObj = getActivePuzzleBlockMesh();
+  if (!blockObj) { objectiveApproach.visible = false; return; }
+  const bounds = getBlockBounds(blockObj);
+  if (bounds.isEmpty()) blockObj.getWorldPosition(_approachTo);
+  else bounds.getCenter(_approachTo);
+  _approachFrom.set(entry.x, 0.35, entry.z);
+  _approachTo.y = 0.35;
+  const dist = _approachFrom.distanceTo(_approachTo);
+  if (dist < 1 || dist > 30) { objectiveApproach.visible = false; return; }
+  if (objectiveApproach.geometry) objectiveApproach.geometry.dispose();
+  objectiveApproach.geometry = new THREE.TubeGeometry(
+    new THREE.LineCurve3(_approachFrom.clone(), _approachTo.clone()),
+    1, 0.16, 6, false
+  );
+  objectiveApproach.visible = true;
+}
+
 function setObjectiveMarkerForPuzzle(puzzle) {
   if (!puzzle) { clearObjectiveMarker(); return; }
   const entry = getEntranceForBuilding(puzzle.id);
   if (!entry) return;
   ensureObjectiveMarker();
+  updateObjectiveApproach(entry, puzzle);
   objectiveMarker.position.set(entry.x, 5, entry.z);
   objectiveMarker.visible = true;
   objectiveMarkerRing.position.set(entry.x, 0.45, entry.z);
@@ -3869,6 +4159,7 @@ function clearObjectiveMarker() {
   if (objectiveMarker) objectiveMarker.visible = false;
   if (objectiveMarkerRing) objectiveMarkerRing.visible = false;
   if (objectiveBeam) objectiveBeam.visible = false;
+  if (objectiveApproach) objectiveApproach.visible = false;
   if (objectiveLight) objectiveLight.visible = false;
   if (objectiveLabel) objectiveLabel.visible = false;
   if (terminalBeacon) terminalBeacon.visible = false;
@@ -3902,6 +4193,9 @@ function updateObjectiveMarker() {
   if (objectiveBeam && objectiveBeam.visible) {
     objectiveBeam.material.opacity = 0.09 + (Math.sin(t * 1.2) + 1) * 0.05;
     objectiveBeam.rotation.y += 0.005;
+  }
+  if (objectiveApproach && objectiveApproach.visible) {
+    objectiveApproach.material.opacity = 0.4 + (Math.sin(t * 2) + 1) * 0.14;
   }
   if (objectiveLight && objectiveLight.visible) {
     objectiveLight.intensity = 2.0 + (Math.sin(t * 2) + 1) * 0.8;
@@ -4301,11 +4595,13 @@ function reviewEvidence(stage) {
   const feedback = document.getElementById('puzzleFeedback');
   if (feedback) { feedback.textContent = ''; feedback.className = 'feedback'; }
   const answer = document.getElementById('puzzleAnswer');
-  if (answer) { answer.value = ''; answer.disabled = true; answer.placeholder = 'Evidence read-only'; }
+  if (answer) { answer.value = ''; answer.disabled = true; answer.readOnly = false; answer.style.display = ''; answer.placeholder = 'Evidence read-only'; }
   const submitBtn = document.getElementById('puzzleSubmit');
   if (submitBtn) submitBtn.disabled = true;
   const hintBtn = document.getElementById('puzzleHintBtn');
   if (hintBtn) { hintBtn.disabled = true; hintBtn.innerHTML = '<i class="fa-regular fa-lightbulb"></i> Review mode'; }
+  const pui = document.getElementById('puzzleInteraction');
+  if (pui) pui.innerHTML = '<p class="pui-note">Review mode: evidence is read-only. Reopen the active terminal to interact.</p>';
   modal.dataset.blockKey = puzzle.blockKey;
   modal.dataset.review = 'true';
   modal.style.display = 'flex';
@@ -4351,6 +4647,8 @@ function openPuzzleForBlock(blockKey) {
   const answer = document.getElementById('puzzleAnswer');
   answer.value = '';
   answer.disabled = !!solved;
+  answer.readOnly = false;
+  answer.style.display = '';
   answer.placeholder = 'Type answer here...';
   document.getElementById('puzzleSubmit').disabled = !!solved;
   const hintBtn = document.getElementById('puzzleHintBtn');
@@ -4363,6 +4661,8 @@ function openPuzzleForBlock(blockKey) {
     feedback.textContent = 'Already solved. ' + puzzle.success + (puzzle.defense ? '\n\nDefense: ' + puzzle.defense : '');
     feedback.className = 'feedback success';
   }
+
+  renderPuzzleInteraction(puzzle, !!solved);
 
   const modal = document.getElementById('puzzleModal');
   modal.dataset.review = '';
@@ -4590,9 +4890,14 @@ function bindPuzzleUI() {
   if (musicUnmuteBtn) musicUnmuteBtn.addEventListener('click', toggleAmbience);
 
   if (closeBtn) closeBtn.addEventListener('click', () => { playSfx('click'); closePuzzleModal(); });
-  if (submitBtn) submitBtn.addEventListener('click', submitPuzzleAnswer);
+  if (submitBtn) submitBtn.addEventListener('click', () => { playSfx('click'); submitPuzzleAnswer(); });
   if (hintBtn) hintBtn.addEventListener('click', () => { playSfx('click'); showPuzzleHint(); });
   if (answer) answer.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitPuzzleAnswer(); });
+  const puiHost = document.getElementById('puzzleInteraction');
+  if (puiHost) {
+    puiHost.addEventListener('click', handlePuzzleInteractionClick);
+    puiHost.addEventListener('change', handlePuzzleInteractionChange);
+  }
   if (modal) modal.addEventListener('click', (e) => { if (e.target.id === 'puzzleModal') closePuzzleModal(); });
   if (retry) retry.addEventListener('click', () => { playSfx('click'); startMission(); });
   if (evidenceToggle && evidencePanel) {
@@ -4679,7 +4984,10 @@ let isTeleporting = false;
 
 // Add teleport function (lands at the road-side entrance, facing the building)
 function teleportToDestination() {
+  if (mode2D || gameState.paused || isPuzzleModalOpen() || isTwistOverlayOpen() || isPauseMenuOpen()) return;
   if (currentDestination && destinationCoords[currentDestination]) {
+    clearAllMovement();
+    Object.keys(keys).forEach((k) => { keys[k] = false; });
     isTeleporting = true;
     const entry = getEntranceForBuilding(currentDestination);
     const startY = Math.max(camera.position.y + 12, 15);
@@ -5628,9 +5936,9 @@ function showBuildingInfo(buildingName) {
       description: "A building containing offices for lecturers",
     },
     "sug-B": {
-      name: "Sug Block",
+      name: "Department of Computer Science, Informatics and Cybersecurity",
       description:
-        "These block of buildings contain some Administrative offices and  the student union government office",
+        "After-hours SOC terminal for the Department of Computer Science, Informatics and Cybersecurity. Stage 5 forensic terminal location.",
     },
     // Add your building info
   };
@@ -5784,6 +6092,12 @@ function drawCampusMap(canvas, detailed = false) {
     ctx.lineWidth = isHere ? 2 : 1;
     ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
     ctx.strokeRect(p.x - r, p.y - r, r * 2, r * 2);
+    if (isObjective && gameState.started && !gameState.ended) {
+      ctx.fillStyle = "#ff6b6b";
+      ctx.font = "bold " + (detailed ? 11 : 9) + "px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("S" + objective.stage, p.x, p.y - r - 5);
+    }
     if (detailed) {
       ctx.fillStyle = isHere ? "#b8f5d4" : "#b8c9dc";
       ctx.font = "bold 11px sans-serif";
@@ -5792,6 +6106,21 @@ function drawCampusMap(canvas, detailed = false) {
       ctx.fillText(name.length > 22 ? name.slice(0, 20) + "…" : name, p.x, p.y + r + 13);
     }
   });
+
+  // Dashed bearing from the player to the active objective entrance.
+  if (objective && gameState.started && !gameState.ended && typeof getEntranceForBuilding === "function") {
+    const entry = getEntranceForBuilding(objective.id);
+    if (entry) {
+      const op = P(entry.x, entry.z);
+      const player = P(camera.position.x, camera.position.z);
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = "rgba(255, 107, 107, 0.75)";
+      ctx.lineWidth = detailed ? 2 : 1.5;
+      ctx.beginPath(); ctx.moveTo(player.x, player.y); ctx.lineTo(op.x, op.y); ctx.stroke();
+      ctx.restore();
+    }
+  }
 
   // Main gate marker.
   const gate = P(118, 205);
