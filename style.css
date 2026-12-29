@@ -334,10 +334,6 @@ footer {
   width: 100%;
   z-index: 3;
   background-color: rgb(53, 142, 250);
-  background-image: url(img/fullBuild18.png);
-  background-position-x: center;
-  background-position-y: bottom;
-  background-repeat: no-repeat;
   padding: 2.5rem;
   padding-top: 9rem;
   display: flex;
