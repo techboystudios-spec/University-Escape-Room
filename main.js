@@ -230,6 +230,7 @@ function revealEnterCampus(timedOut) {
 function startSecondaryModels() {
   if (secondaryModelsStarted || webglFailed || mode2D) return;
   secondaryModelsStarted = true;
+  // Stagger secondary model loads to reduce startup/frame spikes (Phase 2 perf hardening).
   loadSecondaryModels();
 }
 
@@ -247,6 +248,20 @@ const makeModelLoader = (manager) => {
   gltfLoader.setDRACOLoader(sharedDracoLoader);
   return gltfLoader;
 };
+
+function loadModelAsync(loader, path) {
+  return new Promise((resolve) => {
+    loader.load(
+      assetUrl(path),
+      (gltf) => resolve(gltf),
+      undefined,
+      (error) => {
+        console.error('Secondary model failed:', path, error);
+        resolve(null); // never block the rest of the queue
+      }
+    );
+  });
+}
 
 // Sharpen oblique ground/road textures, tune window glass for the 2 AM look,
 // and let solid building meshes cast shadows without turning foliage cards into
@@ -1003,200 +1018,130 @@ loader.load(
 }
 
 let fb1Inner, model1, model2;
-function loadSecondaryModels() {
-const loader2 = makeModelLoader(LM_SECONDARY);
+async function loadSecondaryModels() {
+  const loader2 = makeModelLoader(LM_SECONDARY);
+  const loader3 = makeModelLoader();
+  const loader4 = makeModelLoader();
+  const loader5 = makeModelLoader();
+  const loader6 = makeModelLoader();
+  const loader7 = makeModelLoader();
+  const loader8 = makeModelLoader();
 
-loader2.load(
-  assetUrl("models/innerFb1.gltf"),
-  (gltf) => {
+  const scheduleNext = (fn) => {
+    if (mode2D || webglFailed) return;
+    // Yield a frame between model ingests so input/render can stay responsive.
+    setTimeout(() => { void fn(); }, 50);
+  };
+
+  const stepInner = async () => {
+    const gltf = await loadModelAsync(loader2, "models/innerFb1.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
     const model = gltf.scene;
     model.visible = false;
     //fb1_innerStuff
     fb1Inner = model;
-
     scene.add(model);
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    scheduleNext(stepBackHigh);
+  };
 
-const loader3 = makeModelLoader();
-
-loader3.load(
-  assetUrl("models/backBuildings.gltf"),
-  (gltf) => {
+  const stepBackHigh = async () => {
+    const gltf = await loadModelAsync(loader3, "models/backBuildings.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
     model1 = gltf.scene;
     model1.visible = false;
-    // Lab1;
-    // Lab2;
-    // Fsnlt;
-    // Office;
-
+    // Lab1; Lab2; Fsnlt; Office;
     model1.traverse((child) => {
-      if (child.isMesh) {
-        registerCollisionMesh(child);
-      }
+      if (child.isMesh) registerCollisionMesh(child);
     });
-
     scene.add(model1);
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    scheduleNext(stepBackOpti);
+  };
 
-const loader4 = makeModelLoader();
-
-loader4.load(
-  assetUrl("models/backBuildingsOPTI.gltf"),
-  (gltf) => {
+  const stepBackOpti = async () => {
+    const gltf = await loadModelAsync(loader4, "models/backBuildingsOPTI.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
     model2 = gltf.scene;
-
-    // Lab1OPTI;
-    // Lab2OPTI;
-    // FsnltOPTI;
-    // OfficeOPTI;
-
+    // Lab1OPTI; Lab2OPTI; FsnltOPTI; OfficeOPTI;
     model2.traverse((child) => {
-      if (child.isMesh) {
-        registerCollisionMesh(child);
-      }
+      if (child.isMesh) registerCollisionMesh(child);
     });
-
     scene.add(model2);
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    scheduleNext(stepSec);
+  };
 
-const loader5 = makeModelLoader();
-
-let model5;
-loader5.load(
-  assetUrl("models/secLoad.gltf"),
-  (gltf) => {
+  const stepSec = async () => {
+    const gltf = await loadModelAsync(loader5, "models/secLoad.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
-    model5 = gltf.scene;
-    //library
-    //fountainB
-    //sugBuilds
-
+    const model5 = gltf.scene;
+    //library, fountainB, sugBuilds
     model5.traverse((child) => {
-      if (child.isMesh) {
-        registerCollisionMesh(child);
-      }
+      if (child.isMesh) registerCollisionMesh(child);
     });
-
     scene.add(model5);
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    scheduleNext(stepThird);
+  };
 
-const loader6 = makeModelLoader();
-let model6;
-loader6.load(
-  assetUrl("models/thirdLoad.gltf"),
-  (gltf) => {
+  const stepThird = async () => {
+    const gltf = await loadModelAsync(loader6, "models/thirdLoad.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
-    model6 = gltf.scene;
-    //BruceP
-    //law
-    //fb1
-
+    const model6 = gltf.scene;
+    //BruceP, law, fb1
     model6.traverse((child) => {
-      if (child.isMesh) {
-        registerCollisionMesh(child);
-      }
-
-      if (child.name == "mainbuilding") {
-        fb1Model = child;
-      }
+      if (child.isMesh) registerCollisionMesh(child);
+      if (child.name == "mainbuilding") fb1Model = child;
     });
     if (hidePlaceholder) {
       hidePlaceholder.forEach((element) => {
-        if (element.name == "placeHolder003") {
-          element.visible = false;
-          //continue from here
-        }
+        if (element.name == "placeHolder003") element.visible = false;
       });
     }
-
     scene.add(model6);
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    scheduleNext(stepFourth);
+  };
 
-const loader7 = makeModelLoader();
-let model7;
-loader7.load(
-  assetUrl("models/fouthLoad.gltf"),
-  (gltf) => {
+  const stepFourth = async () => {
+    const gltf = await loadModelAsync(loader7, "models/fouthLoad.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
-    model7 = gltf.scene;
+    const model7 = gltf.scene;
     //fb3,fb2,lta,ltb,Sports
-
     model7.traverse((child) => {
-      if (child.isMesh) {
-        registerCollisionMesh(child);
-      }
+      if (child.isMesh) registerCollisionMesh(child);
     });
-
     scene.add(model7);
     if (hidePlaceholder) {
-      hidePlaceholder.forEach((element) => {
-        element.visible = false;
-      });
+      hidePlaceholder.forEach((element) => { element.visible = false; });
     }
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    scheduleNext(stepFifth);
+  };
 
-const loader8 = makeModelLoader();
-let model8;
-loader8.load(
-  assetUrl("models/fifthLoad.gltf"),
-  (gltf) => {
+  const stepFifth = async () => {
+    const gltf = await loadModelAsync(loader8, "models/fifthLoad.gltf");
+    if (!gltf || mode2D) return;
     sanitizeBrandingMeshes(gltf.scene);
     upgradeSceneMaterials(gltf.scene);
-    model8 = gltf.scene;
+    const model8 = gltf.scene;
     //extras
-
     model8.traverse((child) => {
-      if (child.isMesh) {
-        registerCollisionMesh(child);
-      }
+      if (child.isMesh) registerCollisionMesh(child);
     });
-
     scene.add(model8);
-  },
-  undefined,
-  (error) => {
-    console.error(error);
-  }
-);
+    // Refresh collision grid lazily on next movement check (builtFor count changed).
+  };
+
+  // Start chain.
+  scheduleNext(stepInner);
 } // end loadSecondaryModels
 
 // LOD switching by cached center distance (computing Box3.setFromObject every
@@ -1234,7 +1179,8 @@ const light = new THREE.DirectionalLight(0xc8dbff, 1.35);
 light.position.set(90, 160, 70);
 light.castShadow = enableShadows;
 if (enableShadows) {
-  light.shadow.mapSize.set(1024, 1024);
+  // Smaller shadow map reduces GPU cost; still provides grounding shadows.
+  light.shadow.mapSize.set(512, 512);
   light.shadow.camera.near = 20;
   light.shadow.camera.far = 320;
   light.shadow.camera.left = -90;
@@ -2737,6 +2683,16 @@ const animate = () => {
   if (mode2D) {
     // 2D mode uses the same game state, timer, HUD and map with no 3D rendering.
     if (now - _lastUiTick > 200) { update2DModeUI(); _lastUiTick = now; }
+    return;
+  }
+
+  // When a full-screen UI overlay is active (pause/puzzle/twist/debrief), skip
+  // expensive 3D rendering to reduce stutter/load. Game timer/state remain unchanged.
+  const overlayBlocksRender = isPauseMenuOpen() || isPuzzleModalOpen() || isTwistOverlayOpen() ||
+    (document.getElementById('winScreen')?.style.display === 'flex') ||
+    (document.querySelector('.page')?.style.display === 'flex');
+  if (overlayBlocksRender) {
+    if (now - _lastUiTick > 200) { updateObjectiveDistanceUI(); _lastUiTick = now; }
     return;
   }
 
