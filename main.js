@@ -147,6 +147,13 @@ function enter2DMode() {
   }
   const minimap = document.getElementById("Minimap");
   if (minimap) minimap.style.display = "none";
+  // 3D-only controls are not usable in 2D fallback mode.
+  const controls = document.getElementById("controls");
+  if (controls) controls.style.display = "none";
+  const speed = document.querySelector(".speed");
+  if (speed) speed.style.display = "none";
+  const teleportBtn = document.getElementById("teleportBtn");
+  if (teleportBtn) teleportBtn.style.display = "none";
   if (typeof clearPath === "function") clearPath();
   renderFullCampusMap();
   updateHUD();
@@ -3736,9 +3743,13 @@ function updateHUD() {
     const current = getCurrentPuzzle();
     if (current) {
       const loc = getPuzzleLocationName(current);
-      const d = getDistanceToCurrentObjective();
-      const distText = d == null ? '' : (' (' + Math.max(0, Math.round(d)) + 'm away)');
-      setObjective('Stage ' + current.stage + '/5: Go to ' + loc + distText + '. When close, press E or click the glowing terminal/info block.');
+      if (mode2D) {
+        setObjective('Stage ' + current.stage + '/5: Click the highlighted terminal on the 2D campus map: ' + loc + '.');
+      } else {
+        const d = getDistanceToCurrentObjective();
+        const distText = d == null ? '' : (' (' + Math.max(0, Math.round(d)) + 'm away)');
+        setObjective('Stage ' + current.stage + '/5: Go to ' + loc + distText + '. When close, press E or click the glowing terminal/info block.');
+      }
     } else {
       setObjective('All stages complete.');
     }
@@ -4511,7 +4522,11 @@ function startMission() {
   handleBuildingClick('build1', { force: true });
   const first = getCurrentPuzzle();
   const dest = document.getElementById('destination');
-  if (dest && first) dest.innerHTML = 'Mission started. Follow the red line/marker to ' + getPuzzleLocationName(first) + ' (Stage 1). Press E near the glowing terminal to investigate.';
+  if (dest && first) {
+    dest.innerHTML = mode2D
+      ? 'Mission started. In 2D mode, click the highlighted terminal for ' + getPuzzleLocationName(first) + ' (Stage 1).'
+      : 'Mission started. Follow the red line/marker to ' + getPuzzleLocationName(first) + ' (Stage 1). Press E near the glowing terminal to investigate.';
+  }
 }
 
 function setGameplayPaused(paused, reason) {
