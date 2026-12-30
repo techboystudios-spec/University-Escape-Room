@@ -68,6 +68,9 @@ if (renderer) {
 const raycaster = new THREE.Raycaster();
 const collisionObjects = []; // this array stores objects to check for collision
 const collisionMeshSet = new Set();
+// The campus perimeter wall spans thousands of spatial-grid cells, so it cannot
+// live in the grid; it is raycast directly on every movement check instead.
+const perimeterCollisionMeshes = [];
 
 function registerCollisionMesh(child) {
   if (!collisionMeshSet.has(child)) {
@@ -1003,6 +1006,10 @@ loader.load(
 
       if (child.isMesh) {
         registerCollisionMesh(child);
+        if (child.name === "externalBoarder" || child.name === "externalBoarder.001") {
+          child.userData.isPerimeterWall = true;
+          perimeterCollisionMeshes.push(child);
+        }
       }
     });
 
@@ -2435,7 +2442,12 @@ function ensureCollisionGrid() {
     const maxCx = Math.floor(box.max.x / COLLISION_CELL);
     const minCz = Math.floor(box.min.z / COLLISION_CELL);
     const maxCz = Math.floor(box.max.z / COLLISION_CELL);
-    if ((maxCx - minCx + 1) * (maxCz - minCz + 1) > 144) continue;
+    if ((maxCx - minCx + 1) * (maxCz - minCz + 1) > 144) {
+      // Oversized meshes stay out of the grid, but perimeter walls still need
+      // their cached AABB for the direct raycast pass in checkCollisions.
+      if (mesh.userData.isPerimeterWall) collisionBoxByMesh.set(mesh, box);
+      continue;
+    }
     collisionBoxByMesh.set(mesh, box);
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
@@ -2514,6 +2526,13 @@ const checkCollisions = (direction, step = movementSpeed) => {
       if (box && (!_aabbRay.intersectBox(box, _aabbHit) || origin.distanceToSquared(_aabbHit) > maxReachSq)) continue;
       _filteredCandidates.push(mesh);
     }
+    // Always include the campus perimeter wall, which is too large for the grid.
+    for (let j = 0; j < perimeterCollisionMeshes.length; j++) {
+      const wall = perimeterCollisionMeshes[j];
+      const box = collisionBoxByMesh.get(wall);
+      if (box && !_aabbRay.intersectBox(box, _aabbHit)) continue;
+      _filteredCandidates.push(wall);
+    }
     if (!_filteredCandidates.length) continue;
     raycaster.set(origin, _collisionDir);
     if (firstVisibleHit(raycaster.intersectObjects(_filteredCandidates, false))) return true;
@@ -2589,6 +2608,53 @@ document.getElementById("down").addEventListener("touchend", () => {
 const lerpFactor = 0.5; // Controls smoothness of movement (0 = no smoothing, 1 = instant)
 const targetPosition = new THREE.Vector3();
 
+// Hard campus perimeter (centerline of the externalBoarder wall, in x/z world
+// units). Used as a containment guard so no one can slip outside through a gate
+// gap, a wall seam, or a teleport, even if the wall mesh is bypassed.
+const CAMPUS_BOUNDARY = [
+  [-457, -255.6], [-88.45, -606.6], [34.25, -711.8], [76.9, -670.8],
+  [282.7, -468], [573.9, -196.5], [409.05, -53.75], [330.35, 37.25],
+  [240.8, 145.65], [175.45, 234.15], [134.75, 292.85], [-8.35, 495.65],
+  [-761.35, 134.6],
+];
+const CAMPUS_BOUNDARY_MARGIN = 2.0;
+const CAMPUS_INTERIOR = [72.5, -124.8];
+
+function isWithinCampusBoundary(x, z, margin = CAMPUS_BOUNDARY_MARGIN) {
+  let inside = false;
+  for (let i = 0, j = CAMPUS_BOUNDARY.length - 1; i < CAMPUS_BOUNDARY.length; j = i++) {
+    const xi = CAMPUS_BOUNDARY[i][0], zi = CAMPUS_BOUNDARY[i][1];
+    const xj = CAMPUS_BOUNDARY[j][0], zj = CAMPUS_BOUNDARY[j][1];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+  }
+  if (!inside) return false;
+  for (let i = 0; i < CAMPUS_BOUNDARY.length; i++) {
+    const a = CAMPUS_BOUNDARY[i], b = CAMPUS_BOUNDARY[(i + 1) % CAMPUS_BOUNDARY.length];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
+    const px = a[0] + t * dx, pz = a[1] + t * dz;
+    if ((x - px) ** 2 + (z - pz) ** 2 < margin * margin) return false;
+  }
+  return true;
+}
+
+function clampToCampusBoundary(pos, margin = CAMPUS_BOUNDARY_MARGIN) {
+  if (isWithinCampusBoundary(pos.x, pos.z, margin)) return false;
+  // Binary search along the segment toward the campus interior for the last
+  // valid point, keeping the player on the inside of the boundary wall.
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) * 0.5;
+    const x = pos.x + (CAMPUS_INTERIOR[0] - pos.x) * mid;
+    const z = pos.z + (CAMPUS_INTERIOR[1] - pos.z) * mid;
+    if (isWithinCampusBoundary(x, z, margin)) hi = mid;
+    else lo = mid;
+  }
+  pos.x += (CAMPUS_INTERIOR[0] - pos.x) * hi;
+  pos.z += (CAMPUS_INTERIOR[1] - pos.z) * hi;
+  return true;
+}
+
 // Update movement based on keyboard inputs (reuse scratch vectors to avoid GC churn)
 const _moveDir = new THREE.Vector3();
 const updateMovement = (dt = 0.016) => {
@@ -2626,12 +2692,16 @@ const updateMovement = (dt = 0.016) => {
     const steps = Math.max(1, Math.ceil(frameSpeed / 0.9));
     const stepLen = frameSpeed / steps;
     for (let i = 0; i < steps; i++) {
-      if (checkCollisions(_moveDir, stepLen)) break;
+      const nextX = targetPosition.x + _moveDir.x * stepLen;
+      const nextZ = targetPosition.z + _moveDir.z * stepLen;
+      if (!isWithinCampusBoundary(nextX, nextZ) || checkCollisions(_moveDir, stepLen)) break;
       targetPosition.addScaledVector(_moveDir, stepLen);
     }
   }
 
   camera.position.lerp(targetPosition, 1 - Math.pow(1 - lerpFactor, frameScale));
+  clampToCampusBoundary(camera.position, 0.6);
+  clampToCampusBoundary(targetPosition, 0.6);
   if (!isTeleporting) {
     // Subtle walking head-bob and breathing, kept tiny to avoid motion sickness.
     if (walking) headBobTime += dt * 9.5;
