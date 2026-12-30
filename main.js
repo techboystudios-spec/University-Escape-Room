@@ -401,6 +401,40 @@ function createCampusSurfaceTextures() {
     ptctx.fillRect(Math.random() * 128, Math.random() * 128, 1 + Math.random() * 3, 1 + Math.random() * 3);
   }
 
+  // --- Weathered poured concrete for the solid university boundary wall
+  const concreteCanvas = document.createElement('canvas');
+  concreteCanvas.width = concreteCanvas.height = size;
+  const cctx = concreteCanvas.getContext('2d');
+  cctx.fillStyle = '#878a85';
+  cctx.fillRect(0, 0, size, size);
+  const cimg = cctx.getImageData(0, 0, size, size);
+  const cdata = cimg.data;
+  for (let i = 0; i < cdata.length; i += 4) {
+    const n = (Math.random() - 0.5) * 30;
+    cdata[i] = Math.max(0, Math.min(255, cdata[i] + n));
+    cdata[i + 1] = Math.max(0, Math.min(255, cdata[i + 1] + n));
+    cdata[i + 2] = Math.max(0, Math.min(255, cdata[i + 2] + n));
+  }
+  cctx.putImageData(cimg, 0, 0);
+  for (let i = 0; i < 160; i++) {
+    cctx.fillStyle = Math.random() < 0.5 ? 'rgba(38,42,40,0.08)' : 'rgba(205,207,200,0.06)';
+    cctx.beginPath();
+    cctx.ellipse(Math.random() * size, Math.random() * size, 10 + Math.random() * 42, 6 + Math.random() * 24, Math.random() * Math.PI, 0, Math.PI * 2);
+    cctx.fill();
+  }
+  // Faint formwork seams and tie holes give the boundary wall a concrete finish.
+  cctx.strokeStyle = 'rgba(42,45,43,0.22)';
+  cctx.lineWidth = 1.5;
+  for (let y = 0; y < size; y += size / 4) {
+    cctx.beginPath(); cctx.moveTo(0, y); cctx.lineTo(size, y); cctx.stroke();
+  }
+  for (let y = size / 8; y < size; y += size / 4) {
+    for (let x = size / 8; x < size; x += size / 4) {
+      cctx.fillStyle = 'rgba(36,39,37,0.28)';
+      cctx.beginPath(); cctx.arc(x, y, 2.2, 0, Math.PI * 2); cctx.fill();
+    }
+  }
+
   const makeTex = (canvas, srgb) => {
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -415,6 +449,8 @@ function createCampusSurfaceTextures() {
     paverBump: makeTex(paverCanvas, false),
     lawn: makeTex(lawnCanvas, true),
     paint: makeTex(paintCanvas, true),
+    concrete: makeTex(concreteCanvas, true),
+    concreteBump: makeTex(concreteCanvas, false),
   };
 }
 
@@ -443,6 +479,53 @@ function cloneTiled(baseTex, repU = 1, repV = 1) {
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
+}
+
+// The glTF perimeter wall uses 0..1 UVs per face, which would stretch a tiled
+// concrete texture unevenly across its very long sides. Rebuild UVs in world
+// units so every face gets the same concrete scale.
+function applyWorldConcreteUVs(mesh, tileMeters = 5) {
+  let geo = mesh.geometry;
+  if (geo.index) {
+    geo = geo.toNonIndexed();
+    mesh.geometry = geo;
+  }
+  const pos = geo.attributes.position;
+  if (!pos) return;
+  mesh.updateMatrixWorld(true);
+  const uv = new Float32Array(pos.count * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    b.fromBufferAttribute(pos, i + 1).applyMatrix4(mesh.matrixWorld);
+    c.fromBufferAttribute(pos, i + 2).applyMatrix4(mesh.matrixWorld);
+    const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+    const vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+    const nx = uy * vz - uz * vy;
+    const nz = ux * vy - uy * vx;
+    const useZ = Math.abs(nx) > Math.abs(nz);
+    for (let k = 0; k < 3; k++) {
+      const p = k === 0 ? a : k === 1 ? b : c;
+      uv[(i + k) * 2] = (useZ ? p.z : p.x) / tileMeters;
+      uv[(i + k) * 2 + 1] = p.y / tileMeters;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+// Replace the boundary wall's fully transmissive glass material (Material.235,
+// transmissionFactor = 1) with opaque, rough concrete.
+function makeConcreteWallMaterial(mesh) {
+  applyWorldConcreteUVs(mesh, 5);
+  return new THREE.MeshStandardMaterial({
+    map: cloneTiled(surfaceTex.concrete),
+    bumpMap: cloneTiled(surfaceTex.concreteBump),
+    bumpScale: 0.035,
+    color: 0xb2b5ae,
+    roughness: 0.94,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
 }
 
 const roadMat = {
@@ -1007,6 +1090,10 @@ loader.load(
       if (child.isMesh) {
         registerCollisionMesh(child);
         if (child.name === "externalBoarder" || child.name === "externalBoarder.001") {
+          model.updateMatrixWorld(true);
+          child.material = makeConcreteWallMaterial(child);
+          child.castShadow = enableShadows;
+          child.receiveShadow = enableShadows;
           child.userData.isPerimeterWall = true;
           perimeterCollisionMeshes.push(child);
         }
@@ -2566,7 +2653,13 @@ const checkCollisions = (direction, step = movementSpeed) => {
     for (let j = 0; j < candidates.length; j++) {
       const mesh = candidates[j];
       const box = collisionBoxByMesh.get(mesh);
-      if (box && (!_aabbRay.intersectBox(box, _aabbHit) || origin.distanceToSquared(_aabbHit) > maxReachSq)) continue;
+      if (box) {
+        if (!_aabbRay.intersectBox(box, _aabbHit)) continue;
+        // When the ray starts inside a large mesh's AABB, intersectBox returns
+        // its far exit point, which can be much farther than maxDist even when
+        // nearby geometry is right in front of the player.
+        if (!box.containsPoint(origin) && origin.distanceToSquared(_aabbHit) > maxReachSq) continue;
+      }
       _filteredCandidates.push(mesh);
     }
     // Always include the campus perimeter wall, which is too large for the grid.
@@ -2651,16 +2744,19 @@ document.getElementById("down").addEventListener("touchend", () => {
 const lerpFactor = 0.5; // Controls smoothness of movement (0 = no smoothing, 1 = instant)
 const targetPosition = new THREE.Vector3();
 
-// Hard campus perimeter (centerline of the externalBoarder wall, in x/z world
-// units). Used as a containment guard so no one can slip outside through a gate
-// gap, a wall seam, or a teleport, even if the wall mesh is bypassed.
+// Hard campus perimeter (exact centerline of the externalBoarder wall, in x/z
+// world units, including both short corner segments). Used as a containment
+// guard so no one can slip outside through a gate gap, a wall seam, or a
+// teleport, even if the wall mesh raycast is bypassed.
 const CAMPUS_BOUNDARY = [
-  [-457, -255.6], [-88.45, -606.6], [34.25, -711.8], [76.9, -670.8],
-  [282.7, -468], [573.9, -196.5], [409.05, -53.75], [330.35, 37.25],
-  [240.8, 145.65], [175.45, 234.15], [134.75, 292.85], [-8.35, 495.65],
-  [-761.35, 134.6],
+  [-8.35, 495.65], [134.75, 292.85], [175.45, 234.15], [240.8, 145.65],
+  [330.35, 37.25], [409.05, -53.75], [571.1, -194.25], [573.05, -196.5],
+  [282.7, -467.95], [76.9, -670.8], [38.35, -709.75], [34.25, -713.8],
+  [-88.45, -606.6], [-456.95, -255.6], [-761.35, 134.6],
 ];
-const CAMPUS_BOUNDARY_MARGIN = 2.0;
+// Wall half-thickness is at most ~3.4 units; keep the player's whole body on
+// the inner side of the concrete surface, never inside or beyond it.
+const CAMPUS_BOUNDARY_MARGIN = 3.9;
 const CAMPUS_INTERIOR = [72.5, -124.8];
 
 function isWithinCampusBoundary(x, z, margin = CAMPUS_BOUNDARY_MARGIN) {
@@ -2743,8 +2839,8 @@ const updateMovement = (dt = 0.016) => {
   }
 
   camera.position.lerp(targetPosition, 1 - Math.pow(1 - lerpFactor, frameScale));
-  clampToCampusBoundary(camera.position, 0.6);
-  clampToCampusBoundary(targetPosition, 0.6);
+  clampToCampusBoundary(camera.position);
+  clampToCampusBoundary(targetPosition);
   if (!isTeleporting) {
     // Subtle walking head-bob and breathing, kept tiny to avoid motion sickness.
     if (walking) headBobTime += dt * 9.5;
