@@ -5495,7 +5495,7 @@ function astar(nodes, startIdx, endIdx) {
       const s = fScore[openSet[i]];
       if (s < bestScore) { bestScore = s; bestPos = i; }
     }
-    const current = openSet[bestPos];
+    let current = openSet[bestPos];
     openSet[bestPos] = openSet[openSet.length - 1];
     openSet.pop();
     inOpen[current] = 0;
