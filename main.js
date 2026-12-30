@@ -1736,34 +1736,77 @@ const stars = new THREE.Points(
 );
 scene.add(stars);
 
-const moon = new THREE.Mesh(
-  new THREE.SphereGeometry(18, 24, 24),
-  new THREE.MeshBasicMaterial({ color: 0xf6f8ff, fog: false })
+// Realistic moon: a single billboard with a painted lunar disc (limb darkening,
+// faint maria and craters) and a smooth radial glow fading to transparent.
+// A bare THREE.Sprite renders as a hard-edged square and a flat CircleGeometry
+// halo has a visible rim; this removes both artifacts.
+const moonCanvas = document.createElement("canvas");
+moonCanvas.width = moonCanvas.height = 512;
+const mctx = moonCanvas.getContext("2d");
+const mCx = 256, mCy = 256, mR = 92;
+
+const moonGlowGrad = mctx.createRadialGradient(mCx, mCy, mR * 0.8, mCx, mCy, 250);
+moonGlowGrad.addColorStop(0, "rgba(198, 218, 255, 0.28)");
+moonGlowGrad.addColorStop(0.22, "rgba(170, 200, 255, 0.13)");
+moonGlowGrad.addColorStop(0.55, "rgba(140, 180, 255, 0.04)");
+moonGlowGrad.addColorStop(1, "rgba(120, 160, 255, 0)");
+mctx.fillStyle = moonGlowGrad;
+mctx.fillRect(0, 0, 512, 512);
+
+mctx.save();
+mctx.beginPath();
+mctx.arc(mCx, mCy, mR, 0, Math.PI * 2);
+mctx.clip();
+const moonSurface = mctx.createRadialGradient(mCx - 22, mCy - 20, 8, mCx, mCy, mR * 1.12);
+moonSurface.addColorStop(0, "#fbfcff");
+moonSurface.addColorStop(0.55, "#e9eef8");
+moonSurface.addColorStop(0.85, "#cdd8ea");
+moonSurface.addColorStop(1, "#a9bad2");
+mctx.fillStyle = moonSurface;
+mctx.fillRect(mCx - mR, mCy - mR, mR * 2, mR * 2);
+
+// Deterministic maria (dark plains) and craters keep the moon detailed but subtle.
+let moonSeed = 1337;
+const moonRand = () => { moonSeed = (moonSeed * 1664525 + 1013904223) >>> 0; return moonSeed / 4294967296; };
+for (let i = 0; i < 26; i++) {
+  const a = moonRand() * Math.PI * 2;
+  const d = Math.sqrt(moonRand()) * mR * 0.85;
+  const x = mCx + Math.cos(a) * d, y = mCy + Math.sin(a) * d;
+  const r = 8 + moonRand() * 30;
+  const patch = mctx.createRadialGradient(x, y, 0, x, y, r);
+  patch.addColorStop(0, `rgba(92, 108, 136, ${(0.05 + moonRand() * 0.09).toFixed(3)})`);
+  patch.addColorStop(1, "rgba(92, 108, 136, 0)");
+  mctx.fillStyle = patch;
+  mctx.beginPath(); mctx.arc(x, y, r, 0, Math.PI * 2); mctx.fill();
+}
+for (let i = 0; i < 48; i++) {
+  const a = moonRand() * Math.PI * 2;
+  const d = Math.sqrt(moonRand()) * mR * 0.9;
+  const x = mCx + Math.cos(a) * d, y = mCy + Math.sin(a) * d;
+  const r = 1.5 + moonRand() * 5;
+  mctx.strokeStyle = `rgba(255, 255, 255, ${(0.12 + moonRand() * 0.14).toFixed(3)})`;
+  mctx.lineWidth = 1;
+  mctx.beginPath(); mctx.arc(x, y, r, 0, Math.PI * 2); mctx.stroke();
+  mctx.fillStyle = `rgba(80, 96, 124, ${(0.05 + moonRand() * 0.08).toFixed(3)})`;
+  mctx.beginPath(); mctx.arc(x + 0.6, y + 0.6, r * 0.8, 0, Math.PI * 2); mctx.fill();
+}
+mctx.restore();
+
+const moonRim = mctx.createRadialGradient(mCx, mCy, mR - 4, mCx, mCy, mR + 3);
+moonRim.addColorStop(0, "rgba(235, 242, 255, 0)");
+moonRim.addColorStop(0.6, "rgba(235, 242, 255, 0.22)");
+moonRim.addColorStop(1, "rgba(200, 220, 255, 0)");
+mctx.fillStyle = moonRim;
+mctx.beginPath(); mctx.arc(mCx, mCy, mR + 3, 0, Math.PI * 2); mctx.fill();
+
+const moonTexture = new THREE.CanvasTexture(moonCanvas);
+moonTexture.colorSpace = THREE.SRGBColorSpace;
+const moon = new THREE.Sprite(
+  new THREE.SpriteMaterial({ map: moonTexture, transparent: true, depthWrite: false, fog: false })
 );
 moon.position.set(320, 260, -620);
+moon.scale.set(150, 150, 1);
 scene.add(moon);
-
-const moonGlow = new THREE.Sprite(
-  new THREE.SpriteMaterial({
-    color: 0xaec8ff,
-    transparent: true,
-    opacity: 0.22,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    fog: false,
-  })
-);
-moonGlow.position.copy(moon.position);
-moonGlow.scale.set(170, 170, 1);
-scene.add(moonGlow);
-
-const moonHalo = new THREE.Mesh(
-  new THREE.CircleGeometry(42, 32),
-  new THREE.MeshBasicMaterial({ color: 0xb9d2ff, transparent: true, opacity: 0.12, side: THREE.DoubleSide, fog: false, depthWrite: false })
-);
-moonHalo.position.copy(moon.position).add(new THREE.Vector3(0, 0, -2));
-moonHalo.lookAt(0, 0, 0);
-scene.add(moonHalo);
 
 // Soft radial sprite texture reused for the player contact shadow and night motes.
 const softDiscCanvas = document.createElement('canvas');
