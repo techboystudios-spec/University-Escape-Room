@@ -478,15 +478,21 @@ const streetLampLights = [];
 
 const _surfaceRay = new THREE.Raycaster();
 const _surfaceDown = new THREE.Vector3(0, -1, 0);
-function sampleRoadSurfaceY(x, z, fallback = -1.7) {
-  const targets = [];
-  if (campusRoadMesh) targets.push(campusRoadMesh);
-  if (campusGroundMesh) targets.push(campusGroundMesh);
-  if (!targets.length) return fallback;
-  _surfaceRay.set(new THREE.Vector3(x, 30, z), _surfaceDown);
+const _surfaceOrigin = new THREE.Vector3();
+const _surfaceTargets = [];
+function sampleRoadSurfaceY(x, z, fallback = -1.7, fallbackPos = null) {
+  _surfaceTargets.length = 0;
+  if (campusRoadMesh) _surfaceTargets.push(campusRoadMesh);
+  if (campusGroundMesh) _surfaceTargets.push(campusGroundMesh);
+  if (!_surfaceTargets.length) return fallback;
+  _surfaceOrigin.set(x, 30, z);
+  _surfaceRay.set(_surfaceOrigin, _surfaceDown);
   _surfaceRay.far = 60;
-  const hits = _surfaceRay.intersectObjects(targets, false);
-  return hits.length ? hits[0].point.y : fallback;
+  const hits = _surfaceRay.intersectObjects(_surfaceTargets, false);
+  if (hits.length) return hits[0].point.y;
+  // Only scan road nodes when the raycast misses (avoids a per-frame O(n) scan).
+  if (fallbackPos) return roadNodes.length ? roadNodes[findNearestNode(fallbackPos)].pos.y : fallback;
+  return fallback;
 }
 
 function makeSurfaceMaterial(kind, mesh, tileMeters) {
@@ -925,23 +931,35 @@ function buildCampusRoadDetails() {
   }
 }
 
-function updateStreetLampLights() {
+let _lastStreetLampTick = 0;
+let _streetLampIndices = [-1, -1];
+function updateStreetLampLights(now = performance.now()) {
   if (!streetLampLights.length || !streetLamps.length) return;
-  const nearest = [[Infinity, -1], [Infinity, -1]];
+  if (now - _lastStreetLampTick < 180) return;
+  _lastStreetLampTick = now;
+  let d0 = Infinity, d1 = Infinity, i0 = -1, i1 = -1;
+  const px = camera.position.x, py = camera.position.y, pz = camera.position.z;
   for (let i = 0; i < streetLamps.length; i++) {
-    const d = streetLamps[i].distanceToSquared(camera.position);
-    if (d < nearest[0][0]) { nearest[1] = nearest[0]; nearest[0] = [d, i]; }
-    else if (d < nearest[1][0]) { nearest[1] = [d, i]; }
+    const lamp = streetLamps[i];
+    const dx = lamp.x - px, dy = lamp.y - py, dz = lamp.z - pz;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d < d0) { d1 = d0; i1 = i0; d0 = d; i0 = i; }
+    else if (d < d1) { d1 = d; i1 = i; }
   }
+  const idxs = [i0, i1];
+  const dists = [d0, d1];
   for (let k = 0; k < streetLampLights.length; k++) {
-    const idx = nearest[k][1];
+    const idx = idxs[k] ?? -1;
     const lamp = streetLampLights[k];
-    if (idx < 0 || nearest[k][0] > 90 * 90) {
-      lamp.intensity = 0;
+    if (idx < 0 || dists[k] > 90 * 90) {
+      if (lamp.intensity !== 0) lamp.intensity = 0;
       continue;
     }
-    lamp.position.copy(streetLamps[idx]);
-    lamp.intensity = 24;
+    if (_streetLampIndices[k] !== idx || lamp.intensity === 0) {
+      lamp.position.copy(streetLamps[idx]);
+      lamp.intensity = 24;
+      _streetLampIndices[k] = idx;
+    }
   }
 }
 
@@ -1222,22 +1240,29 @@ let _lastEmergencyLightTick = 0;
 function updateEmergencyLights(now) {
   if (now - _lastEmergencyLightTick < 250 || emergencyLights.length === 0) return;
   _lastEmergencyLightTick = now;
-  const ranked = emergencyEntries
-    .map((entry) => ({
-      entry,
-      distSq: (camera.position.x - entry.x) ** 2 + (camera.position.z - entry.z) ** 2,
-    }))
-    .sort((a, b) => a.distSq - b.distSq);
+  // Find the closest lights with one scalar scan instead of allocating/mapping/sorting.
+  const px = camera.position.x, pz = camera.position.z;
+  let bestIdx = -1, bestDistSq = Infinity;
+  let secondIdx = -1, secondDistSq = Infinity;
+  for (let j = 0; j < emergencyEntries.length; j++) {
+    const e = emergencyEntries[j];
+    const dx = e.x - px, dz = e.z - pz;
+    const d = dx * dx + dz * dz;
+    if (d < bestDistSq) { secondDistSq = bestDistSq; secondIdx = bestIdx; bestDistSq = d; bestIdx = j; }
+    else if (d < secondDistSq) { secondDistSq = d; secondIdx = j; }
+  }
+  const picks = [bestIdx, secondIdx];
+  const dists = [bestDistSq, secondDistSq];
   for (let i = 0; i < emergencyLights.length; i++) {
     const lamp = emergencyLights[i];
-    const item = ranked[i];
-    if (!item) {
+    const chosen = picks[i] ?? -1;
+    if (chosen < 0) {
       lamp.intensity = 0;
       continue;
     }
-    const dist = Math.sqrt(item.distSq);
-    const fade = Math.max(0, 1 - dist / 70);
-    lamp.position.set(item.entry.x, 4.2, item.entry.z);
+    const entry = emergencyEntries[chosen];
+    const fade = Math.max(0, 1 - Math.sqrt(dists[i]) / 70);
+    lamp.position.set(entry.x, 4.2, entry.z);
     lamp.intensity = 2.6 * fade * fade;
   }
 }
@@ -2391,10 +2416,16 @@ let collisionGrid = null;
 let collisionGridBuiltFor = -1;
 let collisionQueryId = 0;
 
+// Cache each mesh's AABB alongside the grid so collision rays can reject distant
+// high-poly meshes with a cheap box test before any triangle-level raycast.
+const collisionBoxByMesh = new Map();
+const collisionCellKey = (cx, cz) => ((cx + 32768) << 16) | (cz + 32768);
+
 function ensureCollisionGrid() {
   if (collisionGrid && collisionGridBuiltFor === collisionObjects.length) return collisionGrid;
   scene.updateMatrixWorld(true);
   const grid = new Map();
+  collisionBoxByMesh.clear();
   for (let i = 0; i < collisionObjects.length; i++) {
     const mesh = collisionObjects[i];
     const box = new THREE.Box3().setFromObject(mesh);
@@ -2405,9 +2436,10 @@ function ensureCollisionGrid() {
     const minCz = Math.floor(box.min.z / COLLISION_CELL);
     const maxCz = Math.floor(box.max.z / COLLISION_CELL);
     if ((maxCx - minCx + 1) * (maxCz - minCz + 1) > 144) continue;
+    collisionBoxByMesh.set(mesh, box);
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
-        const key = cx + "," + cz;
+        const key = collisionCellKey(cx, cz);
         let bucket = grid.get(key);
         if (!bucket) { bucket = []; grid.set(key, bucket); }
         bucket.push(mesh);
@@ -2429,7 +2461,7 @@ function getCollisionCandidates(minX, maxX, minZ, maxZ) {
   const maxCz = Math.floor(maxZ / COLLISION_CELL);
   for (let cx = minCx; cx <= maxCx; cx++) {
     for (let cz = minCz; cz <= maxCz; cz++) {
-      const bucket = grid.get(cx + "," + cz);
+      const bucket = grid.get(collisionCellKey(cx, cz));
       if (!bucket) continue;
       for (let i = 0; i < bucket.length; i++) {
         const mesh = bucket[i];
@@ -2446,6 +2478,9 @@ function getCollisionCandidates(minX, maxX, minZ, maxZ) {
 const _collisionDir = new THREE.Vector3();
 const _collisionSide = new THREE.Vector3();
 const _collisionOrigins = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+const _aabbRay = new THREE.Ray();
+const _aabbHit = new THREE.Vector3();
+const _filteredCandidates = [];
 
 // Body-radius collision check (center + left/right shoulder rays)
 const checkCollisions = (direction, step = movementSpeed) => {
@@ -2468,9 +2503,20 @@ const checkCollisions = (direction, step = movementSpeed) => {
   const candidates = getCollisionCandidates(minX - reachX, maxX + reachX, minZ - reachZ, maxZ + reachZ);
   raycaster.near = 0;
   raycaster.far = maxDist;
+  const maxReachSq = (maxDist + 2) * (maxDist + 2);
   for (let i = 0; i < 3; i++) {
-    raycaster.set(_collisionOrigins[i], _collisionDir);
-    if (firstVisibleHit(raycaster.intersectObjects(candidates, false))) return true;
+    const origin = _collisionOrigins[i];
+    _aabbRay.set(origin, _collisionDir);
+    _filteredCandidates.length = 0;
+    for (let j = 0; j < candidates.length; j++) {
+      const mesh = candidates[j];
+      const box = collisionBoxByMesh.get(mesh);
+      if (box && (!_aabbRay.intersectBox(box, _aabbHit) || origin.distanceToSquared(_aabbHit) > maxReachSq)) continue;
+      _filteredCandidates.push(mesh);
+    }
+    if (!_filteredCandidates.length) continue;
+    raycaster.set(origin, _collisionDir);
+    if (firstVisibleHit(raycaster.intersectObjects(_filteredCandidates, false))) return true;
   }
   return false;
 };
@@ -2545,7 +2591,6 @@ const targetPosition = new THREE.Vector3();
 
 // Update movement based on keyboard inputs (reuse scratch vectors to avoid GC churn)
 const _moveDir = new THREE.Vector3();
-const _moveUnit = new THREE.Vector3();
 const updateMovement = (dt = 0.016) => {
   if (
     (typeof isPuzzleModalOpen === "function" && isPuzzleModalOpen()) ||
@@ -2570,22 +2615,21 @@ const updateMovement = (dt = 0.016) => {
   // 30 FPS, 60 FPS and 144 FPS laptops move at the same real-world speed.
   const frameScale = Math.min(2.5, Math.max(0.25, dt * 60));
   const frameSpeed = movementSpeed * frameScale;
-  const applyMove = (localX, localZ) => {
-    _moveDir.set(localX * cos + localZ * sin, 0, -localX * sin + localZ * cos);
-    _moveUnit.copy(_moveDir).normalize();
-    const steps = Math.max(1, Math.ceil(frameSpeed / 0.55));
+
+  // Combine all held directional keys into one normalized vector and one collision
+  // pass per frame (diagonals no longer double the raycast work or run 1.4x faster).
+  const localX = (right ? 1 : 0) - (left ? 1 : 0);
+  const localZ = (backward ? 1 : 0) - (forward ? 1 : 0);
+  targetPosition.copy(camera.position);
+  if (localX !== 0 || localZ !== 0) {
+    _moveDir.set(localX * cos + localZ * sin, 0, -localX * sin + localZ * cos).normalize();
+    const steps = Math.max(1, Math.ceil(frameSpeed / 0.9));
     const stepLen = frameSpeed / steps;
     for (let i = 0; i < steps; i++) {
-      if (checkCollisions(_moveUnit, stepLen)) return;
-      targetPosition.addScaledVector(_moveUnit, stepLen);
+      if (checkCollisions(_moveDir, stepLen)) break;
+      targetPosition.addScaledVector(_moveDir, stepLen);
     }
-  };
-
-  targetPosition.copy(camera.position);
-  if (forward) applyMove(0, -1);
-  if (backward) applyMove(0, 1);
-  if (left) applyMove(-1, 0);
-  if (right) applyMove(1, 0);
+  }
 
   camera.position.lerp(targetPosition, 1 - Math.pow(1 - lerpFactor, frameScale));
   if (!isTeleporting) {
@@ -2611,12 +2655,21 @@ function hasReachedDestination() {
   if (!currentDestination || !destinationCoords[currentDestination])
     return false;
   const entry = getEntranceForBuilding(currentDestination);
-  const destination = new THREE.Vector3(entry.x, 1.5, entry.z);
-  return camera.position.distanceTo(destination) < DESTINATION_THRESHOLD;
+  if (!entry) return false;
+  const dx = camera.position.x - entry.x;
+  const dy = camera.position.y - 1.5;
+  const dz = camera.position.z - entry.z;
+  return dx * dx + dy * dy + dz * dz < DESTINATION_THRESHOLD * DESTINATION_THRESHOLD;
 }
 
 // Animation loop (performance-tuned: throttle non-critical work, avoid per-frame allocations)
 const _fb1InnerPos = new THREE.Vector3(-47.17, 0, -63.87);
+const _pauseMenuEl = document.getElementById('pauseMenu');
+const _puzzleModalEl = document.getElementById('puzzleModal');
+const _twistOverlayEl = document.getElementById('twistOverlay');
+const _winScreenEl = document.getElementById('winScreen');
+const _briefingPageEl = document.getElementById('page1');
+const _loadingPEl = document.getElementById('loadingP');
 let _lastUiTick = 0;
 let _lastBillboardTick = 0;
 let _lastFrameTime = performance.now();
@@ -2667,6 +2720,7 @@ function updateAdaptiveQuality(now, frameMs) {
 let _shadowX = NaN;
 let _shadowZ = NaN;
 let _lastShadowUpdate = 0;
+let _lastFb1Tick = 0;
 let _rafId = 0;
 const animate = () => {
   _rafId = requestAnimationFrame(animate);
@@ -2688,9 +2742,14 @@ const animate = () => {
 
   // When a full-screen UI overlay is active (pause/puzzle/twist/debrief), skip
   // expensive 3D rendering to reduce stutter/load. Game timer/state remain unchanged.
-  const overlayBlocksRender = isPauseMenuOpen() || isPuzzleModalOpen() || isTwistOverlayOpen() ||
-    (document.getElementById('winScreen')?.style.display === 'flex') ||
-    (document.querySelector('.page')?.style.display === 'flex');
+  // Cached element references avoid 5+ DOM lookups every frame.
+  const overlayBlocksRender =
+    (_pauseMenuEl && _pauseMenuEl.style.display === 'flex') ||
+    (_puzzleModalEl && _puzzleModalEl.style.display === 'flex') ||
+    (_twistOverlayEl && _twistOverlayEl.style.display === 'flex') ||
+    (_winScreenEl && _winScreenEl.style.display === 'flex') ||
+    (_briefingPageEl && _briefingPageEl.style.display !== 'none') ||
+    (_loadingPEl && _loadingPEl.style.display !== 'none');
   if (overlayBlocksRender) {
     if (now - _lastUiTick > 200) { updateObjectiveDistanceUI(); _lastUiTick = now; }
     return;
@@ -2712,7 +2771,7 @@ const animate = () => {
     }
   }
   updateEmergencyLights(now);
-  updateStreetLampLights();
+  updateStreetLampLights(now);
   updateGateGuard(now);
   updateCampusCat(now, dt);
   updateMinimap(now);
@@ -2721,21 +2780,21 @@ const animate = () => {
   if (Math.hypot(camera.position.x - _lastShadowX, camera.position.z - _lastShadowZ) > 0.35) {
     _lastShadowX = camera.position.x;
     _lastShadowZ = camera.position.z;
-    _lastGroundY = sampleRoadSurfaceY(camera.position.x, camera.position.z,
-      roadNodes.length ? roadNodes[findNearestNode(camera.position)].pos.y : -1.7);
+    _lastGroundY = sampleRoadSurfaceY(camera.position.x, camera.position.z, -1.7, camera.position);
   }
   playerShadow.position.set(camera.position.x, _lastGroundY + 0.045, camera.position.z);
   const shadowPulse = 1 - (camera.position.y - 1.5) * 0.08;
   playerShadow.scale.setScalar(Math.max(0.75, shadowPulse));
-  if (now - _lastMoteTick > 50) {
-    const moteDt = Math.min(0.12, (now - _lastMoteTick) / 1000);
+  if (now - _lastMoteTick > 80) {
+    const moteDt = Math.min(0.16, (now - _lastMoteTick) / 1000);
     const px = camera.position.x, pz = camera.position.z;
+    const drift = Math.sin(now * 0.0007) * moteDt * 0.12;
     const posAttr = moteGeo.attributes.position;
     const arr = posAttr.array;
     for (let i = 0; i < moteCount; i++) {
       const k = i * 3;
       arr[k] += moteSpeeds[i] * moteDt * 1.8;
-      arr[k + 1] += Math.sin(now * 0.0007 + i) * moteDt * 0.12;
+      arr[k + 1] += drift;
       if (arr[k] - px > 45) arr[k] -= 90;
       if (arr[k] - px < -45) arr[k] += 90;
       if (arr[k + 2] - pz > 45) arr[k + 2] -= 90;
@@ -2765,8 +2824,10 @@ const animate = () => {
     _lastBillboardTick = now;
   }
 
-  if (fb1Model && fb1Inner && (now - _lastUiTick > 200)) {
+  // Dedicated throttle: _lastUiTick refreshes every 150ms, so this needs its own timer.
+  if (fb1Model && fb1Inner && (now - _lastFb1Tick > 250)) {
     fb1Inner.visible = camera.position.distanceToSquared(_fb1InnerPos) < (150 * 150);
+    _lastFb1Tick = now;
   }
 
   // Check if we've reached the destination (road-side entrance)
@@ -2779,8 +2840,9 @@ const animate = () => {
     t6.fromTo("#guideLine", { opacity: 1 }, { opacity: 0 });
 
     currentDestination = null;
-  } else if (currentDestination && camera.position.distanceToSquared(lastPathCameraPos) > 16 * 16) {
-    // Redraw only after the player has moved a meaningful distance
+  } else if (currentDestination && camera.position.distanceToSquared(lastPathCameraPos) > 45 * 45) {
+    // Redraw only after a meaningful distance; rebuilding TubeGeometry/ArrowHelpers
+    // every 16m caused GPU resource churn while walking.
     drawPathToDestination(currentDestination);
   }
 
@@ -3346,7 +3408,7 @@ function renderPuzzleInteraction(puzzle, solved) {
 
   if (cfg.type === 'phishing') {
     host.innerHTML = `
-      <p class="pui-label">Select the attack type</p>
+      <p class="pui-label">Select the attack type (or type the answer below)</p>
       <div class="pui-choice-grid">
         ${cfg.options.map(o => `
           <button type="button" class="pui-choice ${puzzleUi.selected === o.value ? 'selected' : ''}" data-action="phish-choice" data-value="${escapeHtml(o.value)}" ${disabled}>
@@ -3359,8 +3421,8 @@ function renderPuzzleInteraction(puzzle, solved) {
         ${cfg.checklist.map(c => `
           <label class="pui-check"><input type="checkbox" data-action="phish-evidence" data-id="${escapeHtml(c.id)}" ${puzzleUi.evidence[c.id] ? 'checked' : ''} ${disabled}> <span>${escapeHtml(c.label)}</span></label>`).join('')}
       </div>`;
-    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from investigation panel'; }
-    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : ''));
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type answer or click an option above'; }
+    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : (input ? input.value : '')));
   } else if (cfg.type === 'caesar') {
     const letters = cfg.cipher.split('');
     const dec = letters.map(ch => {
@@ -3387,7 +3449,7 @@ function renderPuzzleInteraction(puzzle, solved) {
     else if (solved) syncPuzzleAnswerInput(puzzle.answer);
   } else if (cfg.type === 'hash') {
     host.innerHTML = `
-      <p class="pui-label">Compare file hashes and select the authentic record</p>
+      <p class="pui-label">Compare file hashes, select the authentic record, or type its prefix</p>
       <div class="pui-hash-list">
         ${cfg.files.map(f => {
           const isMatch = f.hash.toLowerCase() === String(puzzle.answer).toLowerCase();
@@ -3401,11 +3463,11 @@ function renderPuzzleInteraction(puzzle, solved) {
         }).join('')}
       </div>
       <p class="pui-note">Target authentic hash prefix: <b>${escapeHtml(String(puzzle.answer).toUpperCase())}</b> (from evidence log)</p>`;
-    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from hash comparison'; }
-    syncPuzzleAnswerInput(puzzleUi.hashSelection ? puzzleUi.hashSelection.toUpperCase() : (solved ? puzzle.answer : ''));
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type hash prefix or select a file above'; }
+    syncPuzzleAnswerInput(puzzleUi.hashSelection ? puzzleUi.hashSelection.toUpperCase() : (solved ? puzzle.answer : (input ? input.value : '')));
   } else if (cfg.type === 'sql') {
     host.innerHTML = `
-      <p class="pui-label">SQL login console (simulation) — choose a payload</p>
+      <p class="pui-label">SQL login console (simulation) - choose or type a payload</p>
       <div class="pui-sql">
         <div class="pui-sql-line"><span class="pui-sql-k">QUERY</span><code>SELECT * FROM users WHERE user='admin' AND pass='<span id="puiSqlPass">${escapeHtml(puzzleUi.selected || '...')}</span>';</code></div>
         <div class="pui-choice-grid">
@@ -3417,11 +3479,11 @@ function renderPuzzleInteraction(puzzle, solved) {
         </div>
         <p class="pui-note">Pick the payload that makes the WHERE clause always true.</p>
       </div>`;
-    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from SQL console'; }
-    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : ''));
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type SQL payload or choose one above'; }
+    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : (input ? input.value : '')));
   } else if (cfg.type === 'firewall') {
     host.innerHTML = `
-      <p class="pui-label">Firewall rule panel — select the port to block</p>
+      <p class="pui-label">Firewall rule panel - select or type the port to block</p>
       <div class="pui-firewall">
         ${cfg.ports.map(p => `
           <label class="pui-port ${puzzleUi.port === p.port ? 'selected' : ''}">
@@ -3434,8 +3496,8 @@ function renderPuzzleInteraction(puzzle, solved) {
         <button type="button" class="ghost-btn pui-inline-btn danger" data-action="apply-port" ${disabled}><i class="fa-solid fa-shield-halved"></i> Apply block rule</button>
         <span class="pui-note">Target: rogue upload over HTTPS.</span>
       </div>`;
-    if (input) { input.readOnly = true; input.style.display = ''; input.placeholder = 'Selected from firewall panel'; }
-    syncPuzzleAnswerInput(puzzleUi.port || (solved ? String(puzzle.answer) : ''));
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type port number or select a rule above'; }
+    syncPuzzleAnswerInput(puzzleUi.port || (solved ? String(puzzle.answer) : (input ? input.value : '')));
   }
 }
 
@@ -3585,9 +3647,13 @@ function formatTime(sec) {
   return String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
 }
 
+let _lastObjectiveText = '';
 function setObjective(text) {
   const el = document.getElementById('hudObjective');
-  if (el) el.textContent = text;
+  if (el && text !== _lastObjectiveText) {
+    el.textContent = text;
+    _lastObjectiveText = text;
+  }
 }
 
 function isPuzzleModalOpen() {
@@ -3616,7 +3682,10 @@ function getDistanceToCurrentObjective() {
   if (!current) return null;
   const entry = getEntranceForBuilding(current.id);
   if (!entry) return null;
-  return camera.position.distanceTo(new THREE.Vector3(entry.x, 1.5, entry.z));
+  const dx = camera.position.x - entry.x;
+  const dy = camera.position.y - 1.5;
+  const dz = camera.position.z - entry.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 function isPauseMenuOpen() {
@@ -3683,7 +3752,10 @@ function updateHUD() {
   if (scoreEl) scoreEl.textContent = String(gameState.score);
   if (pauseBtn) {
     const paused = isPauseMenuOpen() || (gameState.paused && gameState.pauseReason === 'manual');
-    pauseBtn.innerHTML = paused ? '<i class="fa-solid fa-play"></i> Resume' : '<i class="fa-solid fa-pause"></i> Pause';
+    if (pauseBtn._lastPaused !== paused) {
+      pauseBtn._lastPaused = paused;
+      pauseBtn.innerHTML = paused ? '<i class="fa-solid fa-play"></i> Resume' : '<i class="fa-solid fa-pause"></i> Pause';
+    }
     pauseBtn.setAttribute('aria-expanded', String(isPauseMenuOpen()));
     pauseBtn.disabled = !gameState.started || gameState.ended;
   }
@@ -4067,6 +4139,7 @@ function ensureObjectiveMarker() {
     new THREE.MeshBasicMaterial({ color: 0x7df2b2, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
   );
   halo.name = 'terminalHalo';
+  terminalBeacon.userData.halo = halo; // avoid recursive getObjectByName every frame
   const termLight = new THREE.PointLight(0x7df2b2, 3.0, 26, 1.4);
   terminalBeacon.add(core, halo, termLight);
   terminalBeacon.visible = false;
@@ -4133,6 +4206,7 @@ function clearObjectiveMarker() {
   if (terminalLabel) terminalLabel.visible = false;
 }
 let activeMarkerStage = null;
+let terminalAnchorStage = null;
 const _terminalAnchor = new THREE.Vector3();
 function updateObjectiveMarker() {
   if (mode2D) { update2DModeUI(); return; }
@@ -4145,6 +4219,7 @@ function updateObjectiveMarker() {
   if (activeMarkerStage !== current.stage || !objectiveMarker) {
     setObjectiveMarkerForPuzzle(current);
     activeMarkerStage = current.stage;
+    terminalAnchorStage = null;
   }
   const t = performance.now() * 0.003;
   if (objectiveMarker && objectiveMarker.visible) {
@@ -4171,37 +4246,43 @@ function updateObjectiveMarker() {
     objectiveLabel.position.y = 12 + Math.sin(t * 1.4) * 0.5;
   }
 
-  // Emissive-style beacon on the active stage's terminal/info block
-  const blockObj = getActivePuzzleBlockMesh();
+  // Emissive-style beacon on the active stage's terminal/info block.
+  // Cache the anchor per stage to avoid scene traversal + bounds lookups every frame.
   if (terminalBeacon) {
-    if (blockObj) {
-      const bounds = getBlockBounds(blockObj);
-      const anchor = _terminalAnchor;
-      if (bounds.isEmpty()) {
-        blockObj.getWorldPosition(anchor);
-        anchor.y += 2;
-      } else {
-        bounds.getCenter(anchor);
-        anchor.y = Math.max(bounds.max.y + 1.5, anchor.y + 2);
+    let anchor = terminalAnchorStage === current.stage ? _terminalAnchor : null;
+    if (!anchor) {
+      const blockObj = getActivePuzzleBlockMesh();
+      anchor = blockObj ? _terminalAnchor : null;
+      if (anchor) {
+        const bounds = getBlockBounds(blockObj);
+        if (bounds.isEmpty()) {
+          blockObj.getWorldPosition(anchor);
+          anchor.y += 2;
+        } else {
+          bounds.getCenter(anchor);
+          anchor.y = Math.max(bounds.max.y + 1.5, anchor.y + 2);
+        }
+        terminalAnchorStage = current.stage;
       }
+    }
+    if (anchor) {
       terminalBeacon.position.copy(anchor);
       terminalBeacon.visible = true;
-      const halo = terminalBeacon.getObjectByName('terminalHalo');
+      const halo = terminalBeacon.userData.halo;
       if (halo) {
         halo.rotation.x = Math.PI / 2;
         halo.rotation.z += 0.02;
         const s = 1 + (Math.sin(t * 3) + 1) * 0.18;
         halo.scale.set(s, s, s);
       }
-      const labelText = 'STAGE ' + current.stage + ' TERMINAL';
-      if (!terminalLabel || terminalLabel.userData.text !== labelText) {
+      if (!terminalLabel || terminalLabel.userData.stage !== current.stage) {
         if (terminalLabel) {
           scene.remove(terminalLabel);
           if (terminalLabel.material.map) terminalLabel.material.map.dispose();
           terminalLabel.material.dispose();
         }
-        terminalLabel = makeLabelSprite(labelText, '#ffd38a');
-        terminalLabel.userData.text = labelText;
+        terminalLabel = makeLabelSprite('STAGE ' + current.stage + ' TERMINAL', '#ffd38a');
+        terminalLabel.userData.stage = current.stage;
         scene.add(terminalLabel);
       }
       terminalLabel.position.set(anchor.x, anchor.y + 4.5, anchor.z);
@@ -4254,22 +4335,26 @@ function getBlockBounds(blockObj) {
 // True only when the player is close to the active terminal AND has a clear line of sight.
 const _terminalRay = new THREE.Raycaster();
 _terminalRay.camera = camera; // Required for Sprite raycasting against stage terminal labels.
+const _terminalClosest = new THREE.Vector3();
+const _terminalDir = new THREE.Vector3();
+const _terminalTargets = [null];
 function isTerminalInRange(blockObj) {
   if (!blockObj) return false;
   const box = getBlockBounds(blockObj);
   if (box.isEmpty()) return false;
-  const closest = box.clampPoint(camera.position, new THREE.Vector3());
+  const closest = box.clampPoint(camera.position, _terminalClosest);
   const dist = camera.position.distanceTo(closest);
   if (dist > INTERACT_RANGE) return false;
 
-  const dir = closest.clone().sub(camera.position);
+  const dir = _terminalDir.copy(closest).sub(camera.position);
   const len = dir.length();
   if (len < 0.05) return true;
   dir.divideScalar(len);
   _terminalRay.set(camera.position, dir);
   _terminalRay.near = 0.1;
   _terminalRay.far = len + 2;
-  const hit = firstVisibleHit(_terminalRay.intersectObjects([blockObj], true));
+  _terminalTargets[0] = blockObj;
+  const hit = firstVisibleHit(_terminalRay.intersectObjects(_terminalTargets, true));
   if (!hit) return false;
   // Ensure no other building/object is closer along the sight line (spatial grid query).
   const candidates = getCollisionCandidates(
@@ -4423,9 +4508,7 @@ function startTimer() {
       endGame(false);
       return;
     }
-    updateHUD();
-    // Live distance readout in HUD while exploring
-    updateObjectiveDistanceUI();
+    updateHUD(); // includes the live distance readout via updateObjectiveDistanceUI()
   }, 1000);
 }
 
@@ -4468,6 +4551,7 @@ function startMission() {
   gameState.hintUsed = new Set();
   gameState.attemptsByStage = {};
   gameState.twistShown = false;
+  resetPuzzleUi(null); // clear any selections/answers carried over from a previous run
   lastHudSecond = null;
   lastObjectiveDistance = null;
   updateHUD();
@@ -4644,7 +4728,24 @@ function openPuzzleForBlock(blockKey) {
   clearAllMovement();
   updateHUD();
   playSfx('unlock');
-  if (!solved) setTimeout(() => answer.focus(), 50);
+  if (!solved) focusPuzzleAnswer();
+}
+
+// Keep keyboard input reliably directed to the answer field whenever a puzzle
+// terminal is opened (browsers can drop a single delayed focus call).
+function focusPuzzleAnswer() {
+  const answer = document.getElementById('puzzleAnswer');
+  const modal = document.getElementById('puzzleModal');
+  if (!answer || !modal || !isPuzzleModalOpen()) return;
+  if (answer.disabled || answer.readOnly || modal.dataset.review === 'true') return;
+  const doFocus = () => {
+    if (isPuzzleModalOpen() && !answer.disabled && !answer.readOnly) {
+      answer.focus({ preventScroll: true });
+    }
+  };
+  doFocus();
+  requestAnimationFrame(doFocus);
+  setTimeout(doFocus, 60);
 }
 
 function closePuzzleModal() {
@@ -4869,7 +4970,15 @@ function bindPuzzleUI() {
     puiHost.addEventListener('click', handlePuzzleInteractionClick);
     puiHost.addEventListener('change', handlePuzzleInteractionChange);
   }
-  if (modal) modal.addEventListener('click', (e) => { if (e.target.id === 'puzzleModal') closePuzzleModal(); });
+  if (modal) {
+    modal.addEventListener('click', (e) => { if (e.target.id === 'puzzleModal') closePuzzleModal(); });
+    // Clicking plain text inside the terminal keeps keyboard focus on the answer box.
+    modal.addEventListener('pointerdown', (e) => {
+      if (!isPuzzleModalOpen() || modal.dataset.review === 'true') return;
+      if (isTypingTarget(e.target) || e.target.closest('button, label, a, select')) return;
+      focusPuzzleAnswer();
+    });
+  }
   if (retry) retry.addEventListener('click', () => { playSfx('click'); startMission(); });
   if (evidenceToggle && evidencePanel) {
     evidenceToggle.addEventListener('click', () => {
@@ -4904,8 +5013,21 @@ function bindPuzzleUI() {
   syncSfxButton();
 
   window.addEventListener('keydown', (e) => {
+    let redirectedToAnswer = false;
+    // If the player starts typing while focus is elsewhere in the puzzle modal,
+    // redirect it into the answer field so codes can always be entered.
+    if (isPuzzleModalOpen() && !isTypingTarget(e.target) &&
+        !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !(e.target instanceof HTMLButtonElement)) {
+      const answer = document.getElementById('puzzleAnswer');
+      if (answer && !answer.disabled && !answer.readOnly &&
+          (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Enter')) {
+        focusPuzzleAnswer();
+        redirectedToAnswer = true;
+      }
+    }
     // Prevent player movement when paused or evidence review is open
-    if (isGameplayPaused() && !isTypingTarget(e.target)) {
+    if (isGameplayPaused() && !isTypingTarget(e.target) && !redirectedToAnswer) {
       const blocked = ['w','a','s','d','ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '];
       if (blocked.includes(e.key)) e.preventDefault();
     }
@@ -5353,39 +5475,52 @@ const roadNodes = [
 ];
 
 function astar(nodes, startIdx, endIdx) {
+  const n = nodes.length;
   const openSet = [startIdx];
-  const cameFrom = {};
-  const gScore = Array(nodes.length).fill(Infinity);
-  const fScore = Array(nodes.length).fill(Infinity);
+  const inOpen = new Uint8Array(n);
+  const closed = new Uint8Array(n);
+  const cameFrom = new Int32Array(n).fill(-1);
+  const gScore = new Float64Array(n).fill(Infinity);
+  const fScore = new Float64Array(n).fill(Infinity);
 
+  inOpen[startIdx] = 1;
   gScore[startIdx] = 0;
   fScore[startIdx] = nodes[startIdx].pos.distanceTo(nodes[endIdx].pos);
 
   while (openSet.length > 0) {
-    // Get node in openSet with lowest fScore
-    let current = openSet.reduce((a, b) => (fScore[a] < fScore[b] ? a : b));
+    // Linear min scan avoids a reduce closure + splice per iteration.
+    let bestPos = 0;
+    let bestScore = fScore[openSet[0]];
+    for (let i = 1; i < openSet.length; i++) {
+      const s = fScore[openSet[i]];
+      if (s < bestScore) { bestScore = s; bestPos = i; }
+    }
+    const current = openSet[bestPos];
+    openSet[bestPos] = openSet[openSet.length - 1];
+    openSet.pop();
+    inOpen[current] = 0;
+    closed[current] = 1;
 
     if (current === endIdx) {
-      // Reconstruct path
       const path = [current];
-      while (cameFrom[current] !== undefined) {
+      while (cameFrom[current] !== -1) {
         current = cameFrom[current];
         path.push(current);
       }
       return path.reverse();
     }
 
-    openSet.splice(openSet.indexOf(current), 1);
-
-    for (const neighbor of nodes[current].neighbors) {
-      const tentative_gScore =
-        gScore[current] + nodes[current].pos.distanceTo(nodes[neighbor].pos);
-      if (tentative_gScore < gScore[neighbor]) {
+    const neighbors = nodes[current].neighbors;
+    for (let i = 0; i < neighbors.length; i++) {
+      const neighbor = neighbors[i];
+      if (closed[neighbor]) continue;
+      const tentative = gScore[current] + nodes[current].pos.distanceTo(nodes[neighbor].pos);
+      if (tentative < gScore[neighbor]) {
         cameFrom[neighbor] = current;
-        gScore[neighbor] = tentative_gScore;
-        fScore[neighbor] =
-          gScore[neighbor] + nodes[neighbor].pos.distanceTo(nodes[endIdx].pos);
-        if (!openSet.includes(neighbor)) {
+        gScore[neighbor] = tentative;
+        fScore[neighbor] = tentative + nodes[neighbor].pos.distanceTo(nodes[endIdx].pos);
+        if (!inOpen[neighbor]) {
+          inOpen[neighbor] = 1;
           openSet.push(neighbor);
         }
       }
@@ -5398,6 +5533,7 @@ function astar(nodes, startIdx, endIdx) {
 
 let pathLine = null;
 let pathArrows = [];
+const _arrowPool = [];
 let lastPathCameraPos = new THREE.Vector3(Infinity, Infinity, Infinity);
 
 function clearPath() {
@@ -5407,31 +5543,30 @@ function clearPath() {
     if (pathLine.material) pathLine.material.dispose();
     pathLine = null;
   }
-  pathArrows.forEach((arrow) => {
+  // Pool ArrowHelpers instead of disposing/recreating their line+cone GPU resources.
+  for (let i = 0; i < pathArrows.length; i++) {
+    const arrow = pathArrows[i];
+    arrow.visible = false;
     scene.remove(arrow);
-    if (arrow.line) {
-      arrow.line.geometry?.dispose();
-      arrow.line.material?.dispose();
-    }
-    if (arrow.cone) {
-      arrow.cone.geometry?.dispose();
-      arrow.cone.material?.dispose();
-    }
-  });
-  pathArrows = [];
+    _arrowPool.push(arrow);
+  }
+  pathArrows.length = 0;
   lastPathCameraPos.set(Infinity, Infinity, Infinity);
 }
 
 function findNearestNode(position) {
-  let minDist = Infinity;
+  let minDistSq = Infinity;
   let nearest = 0;
-  roadNodes.forEach((node, i) => {
-    const dist = node.pos.distanceTo(position);
-    if (dist < minDist) {
-      minDist = dist;
+  const px = position.x, pz = position.z;
+  for (let i = 0; i < roadNodes.length; i++) {
+    const p = roadNodes[i].pos;
+    const dx = p.x - px, dz = p.z - pz;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < minDistSq) {
+      minDistSq = distSq;
       nearest = i;
     }
-  });
+  }
   return nearest;
 }
 
@@ -5697,9 +5832,14 @@ function updateCampusCat(now, dt) {
       catRoot.position.x += (dx / dist) * step;
       catRoot.position.z += (dz / dist) * step;
       // Follow the road/ground surface so paws and contact shadow stay grounded.
-      const groundY = sampleRoadSurfaceY(catRoot.position.x, catRoot.position.z,
-        roadNodes[findNearestNode(catRoot.position)].pos.y);
-      catRoot.position.y += (groundY - catRoot.position.y) * Math.min(1, dt * 5);
+      // Resample at 10 Hz instead of raycasting every single frame.
+      if (now - (r.lastGroundTick || 0) > 100) {
+        r.lastGroundTick = now;
+        r.groundY = sampleRoadSurfaceY(catRoot.position.x, catRoot.position.z, -1.7, catRoot.position);
+      }
+      if (r.groundY !== undefined) {
+        catRoot.position.y += (r.groundY - catRoot.position.y) * Math.min(1, dt * 5);
+      }
       r.gait = (r.gait + dt * (1.8 + r.speed * 0.75)) % 1;
     }
   }
@@ -5779,13 +5919,18 @@ function drawPathToDestination(destinationId) {
   pathLine.renderOrder = 2;
   scene.add(pathLine);
 
-  // Direction chevrons along the route
+  // Direction chevrons along the route (pooled to avoid GPU churn).
+  const _pathDir = new THREE.Vector3();
   for (let i = 1; i < pathPoints.length; i++) {
     const from = pathPoints[i - 1];
     const to = pathPoints[i];
-    const direction = to.clone().sub(from).normalize();
+    _pathDir.copy(to).sub(from).normalize();
     const length = from.distanceTo(to) * 0.7;
-    const arrow = new THREE.ArrowHelper(direction, from, length, 0xff6b6b, 2.2, 1.2);
+    const arrow = _arrowPool.pop() || new THREE.ArrowHelper(_pathDir, from, length, 0xff6b6b, 2.2, 1.2);
+    arrow.setDirection(_pathDir);
+    arrow.position.copy(from);
+    arrow.setLength(length, 2.2, 1.2);
+    arrow.visible = true;
     scene.add(arrow);
     pathArrows.push(arrow);
   }
@@ -5989,18 +6134,25 @@ function getMapTransform(w, h) {
   };
 }
 
+const _destinationEntries = Object.entries(destinationCoords);
+const _locationNames = {};
+locations.forEach((l) => { _locationNames[l.id] = l.name; });
+
 function getCurrentBuilding() {
-  let best = null, bestDist = Infinity;
-  Object.entries(destinationCoords).forEach(([id, c]) => {
-    const d = Math.hypot(camera.position.x - c.x, camera.position.z - c.z);
-    if (d < bestDist) { bestDist = d; best = { id, dist: d }; }
-  });
-  const gateDist = Math.hypot(camera.position.x - 118, camera.position.z - 205);
-  if (gateDist < 30 && gateDist < bestDist) {
-    return { id: "main-gate", name: "Main Gate", dist: gateDist };
+  const px = camera.position.x, pz = camera.position.z;
+  let bestId = null, bestDistSq = Infinity;
+  for (let i = 0; i < _destinationEntries.length; i++) {
+    const [id, c] = _destinationEntries[i];
+    const dx = px - c.x, dz = pz - c.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) { bestDistSq = dSq; bestId = id; }
   }
-  const entry = locations.find((l) => l.id === best.id);
-  return { id: best.id, name: entry ? entry.name : best.id, dist: bestDist };
+  const gx = px - 118, gz = pz - 205;
+  const gateDistSq = gx * gx + gz * gz;
+  if (gateDistSq < 30 * 30 && gateDistSq < bestDistSq) {
+    return { id: "main-gate", name: "Main Gate", dist: Math.sqrt(gateDistSq) };
+  }
+  return { id: bestId, name: _locationNames[bestId] || bestId, dist: Math.sqrt(bestDistSq) };
 }
 
 function formatLocationLabel(cur) {
@@ -6009,46 +6161,76 @@ function formatLocationLabel(cur) {
   return "Nearest: " + cur.name + " (" + Math.round(cur.dist) + "m)";
 }
 
-function drawCampusMap(canvas, detailed = false) {
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width, h = canvas.height;
-  const { P } = getMapTransform(w, h);
+// Static map layers (grid, roads, gate, north marker) are drawn once per canvas
+// and blitted each tick; only dynamic player/cat/objective elements are redrawn.
+const _staticMapLayers = new WeakMap();
+function getStaticMapLayer(canvas, detailed, transform) {
+  const cached = _staticMapLayers.get(canvas);
+  if (cached && cached.detailed === detailed) return cached.layer;
+  const { P } = transform;
+  const layer = document.createElement("canvas");
+  layer.width = canvas.width;
+  layer.height = canvas.height;
+  const ctx = layer.getContext("2d");
+  const w = layer.width, h = layer.height;
 
-  ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#0b1423";
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle night grid.
   ctx.strokeStyle = "rgba(125,242,178,0.06)";
   ctx.lineWidth = 1;
   const gridStep = detailed ? 50 : 36;
-  for (let gx = 0; gx < w; gx += gridStep) {
-    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke();
-  }
-  for (let gy = 0; gy < h; gy += gridStep) {
-    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
-  }
+  ctx.beginPath();
+  for (let gx = 0; gx < w; gx += gridStep) { ctx.moveTo(gx, 0); ctx.lineTo(gx, h); }
+  for (let gy = 0; gy < h; gy += gridStep) { ctx.moveTo(0, gy); ctx.lineTo(w, gy); }
+  ctx.stroke();
 
-  // Campus road graph.
   ctx.strokeStyle = "#2b3d55";
   ctx.lineWidth = detailed ? 5 : 2.5;
   ctx.lineCap = "round";
-  roadNodes.forEach((node, i) => {
+  ctx.beginPath();
+  for (let i = 0; i < roadNodes.length; i++) {
+    const node = roadNodes[i];
     const a = P(node.pos.x, node.pos.z);
-    node.neighbors.forEach((ni) => {
-      if (ni <= i) return;
+    for (let k = 0; k < node.neighbors.length; k++) {
+      const ni = node.neighbors[k];
+      if (ni <= i) continue;
       const b = P(roadNodes[ni].pos.x, roadNodes[ni].pos.z);
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    });
-  });
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    }
+  }
+  ctx.stroke();
 
-  const here = getCurrentBuilding();
+  const gate = P(118, 205);
+  ctx.fillStyle = "#5fa8ff";
+  ctx.fillRect(gate.x - (detailed ? 7 : 3), gate.y - (detailed ? 7 : 3), detailed ? 14 : 6, detailed ? 14 : 6);
+  if (detailed) {
+    ctx.fillStyle = "#b8d8ff";
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("MAIN GATE", gate.x, gate.y + 20);
+  }
+  ctx.fillStyle = "#7df2b2";
+  ctx.font = "bold 12px monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("N", detailed ? 20 : 12, detailed ? 24 : 16);
+
+  _staticMapLayers.set(canvas, { detailed, layer });
+  return layer;
+}
+
+function drawCampusMap(canvas, detailed = false, hereOverride = null) {
+  const ctx = canvas.getContext("2d");
+  const transform = getMapTransform(canvas.width, canvas.height);
+  const { P } = transform;
+  ctx.drawImage(getStaticMapLayer(canvas, detailed, transform), 0, 0);
+
+  const here = hereOverride || getCurrentBuilding();
   const objective = typeof getCurrentPuzzle === "function" ? getCurrentPuzzle() : null;
-  const nameById = {};
-  locations.forEach((l) => { nameById[l.id] = l.name; });
 
   // Building footprints.
-  Object.entries(destinationCoords).forEach(([id, c]) => {
+  for (let i = 0; i < _destinationEntries.length; i++) {
+    const [id, c] = _destinationEntries[i];
     const p = P(c.x, c.z);
     const r = detailed ? 10 : 4.5;
     const isHere = here.id === id;
@@ -6073,10 +6255,10 @@ function drawCampusMap(canvas, detailed = false) {
       ctx.fillStyle = isHere ? "#b8f5d4" : "#b8c9dc";
       ctx.font = "bold 11px sans-serif";
       ctx.textAlign = "center";
-      const name = nameById[id] || id;
+      const name = _locationNames[id] || id;
       ctx.fillText(name.length > 22 ? name.slice(0, 20) + "…" : name, p.x, p.y + r + 13);
     }
-  });
+  }
 
   // Dashed bearing from the player to the active objective entrance.
   if (objective && gameState.started && !gameState.ended && typeof getEntranceForBuilding === "function") {
@@ -6091,17 +6273,6 @@ function drawCampusMap(canvas, detailed = false) {
       ctx.beginPath(); ctx.moveTo(player.x, player.y); ctx.lineTo(op.x, op.y); ctx.stroke();
       ctx.restore();
     }
-  }
-
-  // Main gate marker.
-  const gate = P(118, 205);
-  ctx.fillStyle = "#5fa8ff";
-  ctx.fillRect(gate.x - (detailed ? 7 : 3), gate.y - (detailed ? 7 : 3), detailed ? 14 : 6, detailed ? 14 : 6);
-  if (detailed) {
-    ctx.fillStyle = "#b8d8ff";
-    ctx.font = "bold 11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("MAIN GATE", gate.x, gate.y + 20);
   }
 
   // Roaming cat (small warm dot).
@@ -6130,21 +6301,16 @@ function drawCampusMap(canvas, detailed = false) {
   ctx.closePath();
   ctx.fill(); ctx.stroke();
   ctx.restore();
-
-  // North marker.
-  ctx.fillStyle = "#7df2b2";
-  ctx.font = "bold 12px monospace";
-  ctx.textAlign = "center";
-  ctx.fillText("N", detailed ? 20 : 12, detailed ? 24 : 16);
 }
 
 function updateMinimap(now) {
-  if (now - _lastMinimapTick < 100) return;
+  if (now - _lastMinimapTick < 160) return;
   _lastMinimapTick = now;
   const canvas = document.getElementById("minimapCanvas");
   if (!canvas) return;
-  drawCampusMap(canvas, false);
-  const label = formatLocationLabel(getCurrentBuilding());
+  const here = getCurrentBuilding();
+  drawCampusMap(canvas, false, here);
+  const label = formatLocationLabel(here);
   if (label !== lastLocationLabel) {
     lastLocationLabel = label;
     const el = document.getElementById("minimapLocation");

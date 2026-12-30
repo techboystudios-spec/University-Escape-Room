@@ -986,6 +986,8 @@ nav { align-items: center; gap: 12px; }
 .agent-input, .answer-input {
   width: 100%; padding: 14px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.18);
   background: rgba(255,255,255,0.06); color: #fff; font-size: 1rem; outline: none;
+  user-select: text !important; -webkit-user-select: text !important;
+  caret-color: #7df2b2;
 }
 .agent-input:focus, .answer-input:focus { border-color: #52d18f; box-shadow: 0 0 0 3px rgba(82,209,143,0.15); }
 .briefing-note { margin-top: 12px; color: #9fb0c3; font-size: 0.9rem; }
