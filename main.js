@@ -2885,6 +2885,10 @@ const animate = () => {
   }
   updateEmergencyLights(now);
   updateStreetLampLights(now);
+  if (pathLine) {
+    pathCoreMat.uniforms.uTime.value = now * 0.001;
+    pathChevronMat.opacity = 0.58 + 0.22 * Math.sin(now * 0.003);
+  }
   updateGateGuard(now);
   updateCampusCat(now, dt);
   updateMinimap(now);
@@ -5644,26 +5648,99 @@ function astar(nodes, startIdx, endIdx) {
   return [];
 }
 
+// Animated cyber-forensic route guide: a glowing ribbon with flowing energy
+// pulses, a soft outer aura and evenly spaced directional chevrons. Materials
+// and the chevron instance buffer are shared so redraws create no GPU churn.
 let pathLine = null;
-let pathArrows = [];
-const _arrowPool = [];
+let pathGlow = null;
+let pathChevrons = null;
+const MAX_PATH_CHEVRONS = 64;
+const _chevronDummy = new THREE.Object3D();
+const _chevronQuat = new THREE.Quaternion();
+const _chevronForward = new THREE.Vector3(0, 0, 1);
 let lastPathCameraPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+
+const pathCoreMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uRepeat: { value: 12 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uRepeat;
+    varying vec2 vUv;
+    void main() {
+      float flow = fract(vUv.x * uRepeat - uTime * 0.7);
+      float pulse = smoothstep(0.0, 0.08, flow) * (1.0 - smoothstep(0.12, 0.42, flow));
+      float base = 0.5 + 0.12 * sin(vUv.x * uRepeat * 6.2831 - uTime * 3.0);
+      vec3 warm = vec3(1.0, 0.28, 0.38);
+      vec3 bright = vec3(1.0, 0.88, 0.62);
+      vec3 col = mix(warm, bright, pulse);
+      float alpha = (base + pulse * 0.5) * (0.82 + 0.18 * sin(vUv.y * 6.2831));
+      gl_FragColor = vec4(col * (0.9 + pulse * 0.9), clamp(alpha, 0.0, 1.0));
+    }
+  `,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  fog: false,
+});
+
+const pathAuraMat = new THREE.MeshBasicMaterial({
+  color: 0xff4757,
+  transparent: true,
+  opacity: 0.1,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  fog: false,
+});
+
+const pathChevronMat = new THREE.MeshBasicMaterial({
+  color: 0xffd89a,
+  transparent: true,
+  opacity: 0.8,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  fog: false,
+});
+
+function makePathChevronGeometry() {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 1.0);
+  shape.lineTo(1.05, -0.25);
+  shape.lineTo(0.62, -0.25);
+  shape.lineTo(0, 0.4);
+  shape.lineTo(-0.62, -0.25);
+  shape.lineTo(-1.05, -0.25);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape);
+  geo.rotateX(Math.PI / 2); // Point the chevron along +Z so lookAt/quaternion aligns it to the route.
+  return geo;
+}
+
+const pathChevronGeo = makePathChevronGeometry();
 
 function clearPath() {
   if (pathLine) {
     scene.remove(pathLine);
-    if (pathLine.geometry) pathLine.geometry.dispose();
-    if (pathLine.material) pathLine.material.dispose();
+    pathLine.geometry.dispose();
     pathLine = null;
   }
-  // Pool ArrowHelpers instead of disposing/recreating their line+cone GPU resources.
-  for (let i = 0; i < pathArrows.length; i++) {
-    const arrow = pathArrows[i];
-    arrow.visible = false;
-    scene.remove(arrow);
-    _arrowPool.push(arrow);
+  if (pathGlow) {
+    scene.remove(pathGlow);
+    pathGlow.geometry.dispose();
+    pathGlow = null;
   }
-  pathArrows.length = 0;
+  if (pathChevrons) pathChevrons.visible = false;
   lastPathCameraPos.set(Infinity, Infinity, Infinity);
 }
 
@@ -6019,34 +6096,44 @@ function drawPathToDestination(destinationId) {
   if (last.distanceTo(finalPoint) > 1.5) pathPoints.push(finalPoint);
   if (pathPoints.length < 2) return;
 
-  // Glowing raised route ribbon (WebGL line widths are clamped to 1px).
+  // Smooth glowing route ribbon with flowing pulses + a soft additive aura.
   const curve = new THREE.CatmullRomCurve3(pathPoints, false, "catmullrom", 0.15);
-  const tubeGeo = new THREE.TubeGeometry(curve, Math.max(24, pathPoints.length * 10), 0.24, 6, false);
-  const tubeMat = new THREE.MeshBasicMaterial({
-    color: 0xff3b3b,
-    transparent: true,
-    opacity: 0.8,
-    depthWrite: false,
-  });
-  pathLine = new THREE.Mesh(tubeGeo, tubeMat);
+  const curveLength = Math.max(1, curve.getLength());
+  const tubularSegments = Math.max(32, Math.min(400, Math.round(curveLength * 1.2)));
+  pathCoreMat.uniforms.uRepeat.value = Math.max(5, curveLength / 9);
+
+  const coreGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.2, 8, false);
+  pathLine = new THREE.Mesh(coreGeo, pathCoreMat);
   pathLine.renderOrder = 2;
   scene.add(pathLine);
 
-  // Direction chevrons along the route (pooled to avoid GPU churn).
-  const _pathDir = new THREE.Vector3();
-  for (let i = 1; i < pathPoints.length; i++) {
-    const from = pathPoints[i - 1];
-    const to = pathPoints[i];
-    _pathDir.copy(to).sub(from).normalize();
-    const length = from.distanceTo(to) * 0.7;
-    const arrow = _arrowPool.pop() || new THREE.ArrowHelper(_pathDir, from, length, 0xff6b6b, 2.2, 1.2);
-    arrow.setDirection(_pathDir);
-    arrow.position.copy(from);
-    arrow.setLength(length, 2.2, 1.2);
-    arrow.visible = true;
-    scene.add(arrow);
-    pathArrows.push(arrow);
+  const auraGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.55, 8, false);
+  pathGlow = new THREE.Mesh(auraGeo, pathAuraMat);
+  pathGlow.renderOrder = 1;
+  scene.add(pathGlow);
+
+  // Evenly spaced glowing chevrons follow the curve's tangent for clear direction.
+  const chevronCount = Math.min(MAX_PATH_CHEVRONS, Math.max(1, Math.floor(curveLength / 9)));
+  if (!pathChevrons) {
+    pathChevrons = new THREE.InstancedMesh(pathChevronGeo, pathChevronMat, MAX_PATH_CHEVRONS);
+    pathChevrons.frustumCulled = false;
+    pathChevrons.renderOrder = 3;
+    scene.add(pathChevrons);
   }
+  pathChevrons.count = chevronCount;
+  for (let i = 0; i < chevronCount; i++) {
+    const t = (i + 0.5) / chevronCount;
+    const pos = curve.getPointAt(t);
+    const tan = curve.getTangentAt(t).normalize();
+    _chevronQuat.setFromUnitVectors(_chevronForward, tan);
+    _chevronDummy.position.set(pos.x, 0.48, pos.z);
+    _chevronDummy.quaternion.copy(_chevronQuat);
+    _chevronDummy.scale.set(1.0, 1, 1.25);
+    _chevronDummy.updateMatrix();
+    pathChevrons.setMatrixAt(i, _chevronDummy.matrix);
+  }
+  pathChevrons.instanceMatrix.needsUpdate = true;
+  pathChevrons.visible = true;
 }
 
 document.getElementById("feedbackBtn").addEventListener("click", () => {

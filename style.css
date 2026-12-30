@@ -491,12 +491,20 @@ footer {
 }
 
 #guideLine {
-  color: white;
+  color: #fff4f0;
   z-index: 2;
   position: absolute;
-  font-size: 1rem;
+  font-size: 0.95rem;
   left: 10%;
   top: 60%;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(9, 18, 32, 0.78);
+  border: 1px solid rgba(255, 110, 130, 0.42);
+  box-shadow: 0 0 20px rgba(255, 72, 96, 0.22), inset 0 0 12px rgba(255, 72, 96, 0.08);
+  text-shadow: 0 1px 8px rgba(255, 100, 120, 0.45);
+  letter-spacing: 0.2px;
+  pointer-events: none;
 }
 
 .teleport {
