@@ -3617,25 +3617,18 @@ function renderPuzzleInteraction(puzzle, solved) {
     if (cfg.type === 'hash') puzzleUi.hashSelection = String(puzzle.answer).toLowerCase();
     if (cfg.type === 'firewall') puzzleUi.port = String(puzzle.answer);
   }
-  const disabled = solved ? 'disabled' : '';
 
   if (cfg.type === 'phishing') {
     host.innerHTML = `
-      <p class="pui-label">Select the attack type (or type the answer below)</p>
-      <div class="pui-choice-grid">
-        ${cfg.options.map(o => `
-          <button type="button" class="pui-choice ${puzzleUi.selected === o.value ? 'selected' : ''}" data-action="phish-choice" data-value="${escapeHtml(o.value)}" ${disabled}>
-            <span class="pui-choice-title">${escapeHtml(o.label)}</span>
-            <span class="pui-choice-sub">${escapeHtml(o.sub)}</span>
-          </button>`).join('')}
-      </div>
+      <p class="pui-label">Investigate the incident and type the attack name</p>
       <p class="pui-label">Evidence checklist (investigation notes)</p>
       <div class="pui-checklist">
         ${cfg.checklist.map(c => `
-          <label class="pui-check"><input type="checkbox" data-action="phish-evidence" data-id="${escapeHtml(c.id)}" ${puzzleUi.evidence[c.id] ? 'checked' : ''} ${disabled}> <span>${escapeHtml(c.label)}</span></label>`).join('')}
-      </div>`;
-    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type answer or click an option above'; }
-    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : (input ? input.value : '')));
+          <label class="pui-check"><input type="checkbox" data-action="phish-evidence" data-id="${escapeHtml(c.id)}" ${puzzleUi.evidence[c.id] ? 'checked' : ''} ${solved ? 'disabled' : ''}> <span>${escapeHtml(c.label)}</span></label>`).join('')}
+      </div>
+      <p class="pui-note">No options shown. Use the clue and evidence to identify the attack.</p>`;
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type the attack name'; }
+    syncPuzzleAnswerInput(solved ? puzzle.answer : (input ? input.value : ''));
   } else if (cfg.type === 'caesar') {
     const letters = cfg.cipher.split('');
     const dec = letters.map(ch => {
@@ -3649,68 +3642,52 @@ function renderPuzzleInteraction(puzzle, solved) {
         ${letters.map((ch, i) => `
           <div class="pui-caesar-col">
             <span class="pui-caesar-cipher">${escapeHtml(ch)}</span>
-            <span class="pui-caesar-arrow">↓ -${cfg.shift}</span>
+            <span class="pui-caesar-arrow">&darr; -${cfg.shift}</span>
             <span class="pui-caesar-plain">${escapeHtml(dec[i])}</span>
           </div>`).join('')}
       </div>
-      <div class="pui-row">
-        <button type="button" class="ghost-btn pui-inline-btn" data-action="apply-caesar" ${disabled}><i class="fa-solid fa-wand-magic-sparkles"></i> Apply decoded result</button>
-        <span class="pui-note">Decoded result: <b>${escapeHtml(dec)}</b></span>
-      </div>`;
-    if (input) { input.readOnly = false; input.style.display = ''; input.placeholder = 'Decode and enter the passphrase'; }
-    if (puzzleUi.selected) syncPuzzleAnswerInput(puzzleUi.selected);
-    else if (solved) syncPuzzleAnswerInput(puzzle.answer);
+      <p class="pui-note">Decode the message and type the passphrase yourself.</p>`;
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Decode and enter the passphrase'; }
+    syncPuzzleAnswerInput(solved ? puzzle.answer : (input ? input.value : ''));
   } else if (cfg.type === 'hash') {
     host.innerHTML = `
-      <p class="pui-label">Compare file hashes, select the authentic record, or type its prefix</p>
+      <p class="pui-label">Compare file records and type the authentic hash prefix</p>
       <div class="pui-hash-list">
         ${cfg.files.map(f => {
           const isMatch = f.hash.toLowerCase() === String(puzzle.answer).toLowerCase();
-          const selected = (puzzleUi.hashSelection || '').toLowerCase() === f.hash.toLowerCase();
           return `
-          <button type="button" class="pui-hash ${selected ? 'selected' : ''} ${solved && isMatch ? 'match' : ''}" data-action="hash-select" data-hash="${escapeHtml(f.hash)}" ${disabled}>
+          <div class="pui-hash ${solved && isMatch ? 'match' : ''}">
             <span class="pui-hash-file">${escapeHtml(f.label)}</span>
             <span class="pui-hash-value">SHA-256 prefix: ${escapeHtml(f.hash.toUpperCase())}</span>
             <span class="pui-hash-status">${escapeHtml(f.status)}</span>
-          </button>`;
+          </div>`;
         }).join('')}
       </div>
-      <p class="pui-note">Target authentic hash prefix: <b>${escapeHtml(String(puzzle.answer).toUpperCase())}</b> (from evidence log)</p>`;
-    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type hash prefix or select a file above'; }
-    syncPuzzleAnswerInput(puzzleUi.hashSelection ? puzzleUi.hashSelection.toUpperCase() : (solved ? puzzle.answer : (input ? input.value : '')));
+      <p class="pui-note">No options to click. Determine which record is authentic and type its hash prefix.</p>`;
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type the authentic hash prefix'; }
+    syncPuzzleAnswerInput(solved ? String(puzzle.answer).toUpperCase() : (input ? input.value : ''));
   } else if (cfg.type === 'sql') {
     host.innerHTML = `
-      <p class="pui-label">SQL login console (simulation) - choose or type a payload</p>
+      <p class="pui-label">SQL login console (simulation) - type the payload manually</p>
       <div class="pui-sql">
-        <div class="pui-sql-line"><span class="pui-sql-k">QUERY</span><code>SELECT * FROM users WHERE user='admin' AND pass='<span id="puiSqlPass">${escapeHtml(puzzleUi.selected || '...')}</span>';</code></div>
-        <div class="pui-choice-grid">
-          ${cfg.options.map(o => `
-            <button type="button" class="pui-choice ${puzzleUi.selected === o ? 'selected' : ''}" data-action="sql-choice" data-value="${escapeHtml(o)}" ${disabled}>
-              <span class="pui-choice-title"><code>${escapeHtml(o)}</code></span>
-              <span class="pui-choice-sub">${o.includes("OR '1'='1") ? 'Boolean tautology injection' : (o.includes('DROP') ? 'Destructive payload (not login bypass)' : 'Normal credential guess')}</span>
-            </button>`).join('')}
-        </div>
-        <p class="pui-note">Pick the payload that makes the WHERE clause always true.</p>
+        <div class="pui-sql-line"><span class="pui-sql-k">QUERY</span><code>SELECT * FROM users WHERE user='admin' AND pass='<span id="puiSqlPass">${escapeHtml((input && input.value) || '...')}</span>';</code></div>
+        <p class="pui-note">No payload options shown. Enter the SQL injection payload that makes the WHERE clause always true.</p>
       </div>`;
-    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type SQL payload or choose one above'; }
-    syncPuzzleAnswerInput(puzzleUi.selected || (solved ? puzzle.answer : (input ? input.value : '')));
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = "Type the SQL payload"; }
+    syncPuzzleAnswerInput(solved ? puzzle.answer : (input ? input.value : ''));
   } else if (cfg.type === 'firewall') {
     host.innerHTML = `
-      <p class="pui-label">Firewall rule panel - select or type the port to block</p>
+      <p class="pui-label">Firewall rule panel - identify and type the port to block</p>
       <div class="pui-firewall">
         ${cfg.ports.map(p => `
-          <label class="pui-port ${puzzleUi.port === p.port ? 'selected' : ''}">
-            <input type="radio" name="fwPort" data-action="port-choice" data-port="${escapeHtml(p.port)}" ${puzzleUi.port === p.port ? 'checked' : ''} ${disabled}>
-            <span class="pui-port-main"><b>${escapeHtml(p.port)}</b> / ${escapeHtml(p.service)}</span>
+          <div class="pui-port">
+            <span class="pui-port-main"><b>???</b> / ${escapeHtml(p.service)}</span>
             <span class="pui-port-sub">${escapeHtml(p.risk)}</span>
-          </label>`).join('')}
+          </div>`).join('')}
       </div>
-      <div class="pui-row">
-        <button type="button" class="ghost-btn pui-inline-btn danger" data-action="apply-port" ${disabled}><i class="fa-solid fa-shield-halved"></i> Apply block rule</button>
-        <span class="pui-note">Target: rogue upload over HTTPS.</span>
-      </div>`;
-    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type port number or select a rule above'; }
-    syncPuzzleAnswerInput(puzzleUi.port || (solved ? String(puzzle.answer) : (input ? input.value : '')));
+      <p class="pui-note">Port numbers are hidden. Use the service/risk clues and type the correct port number.</p>`;
+    if (input) { input.readOnly = !!solved; input.style.display = ''; input.placeholder = 'Type the port number'; }
+    syncPuzzleAnswerInput(solved ? String(puzzle.answer) : (input ? input.value : ''));
   }
 }
 
